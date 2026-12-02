@@ -22,6 +22,7 @@ interface TvChartGridBodyProps {
   exportCreditPhp: number;
   weeklySeriesByScope: Record<string, WeeklyScopeCacheEntry>;
   weeklyLoadingKeys: Record<string, boolean>;
+  showPrices: boolean;
 }
 
 const STATUS_TONES: Record<AssetHealthStatus, string> = {
@@ -98,12 +99,14 @@ function BarChartTile({
   exportCreditPhp,
   weeklySeriesByScope,
   weeklyLoadingKeys,
+  showPrices,
 }: {
   plant: TvChartGridSlide['plants'][number];
   tariffRatePhp: number;
   exportCreditPhp: number;
   weeklySeriesByScope: Record<string, WeeklyScopeCacheEntry>;
   weeklyLoadingKeys: Record<string, boolean>;
+  showPrices: boolean;
 }) {
   const scopeKey = getTvScopeKey({
     accountId: plant.accountId,
@@ -133,7 +136,11 @@ function BarChartTile({
         </div>
         <div className="shrink-0 text-right">
           <div className="font-mono text-[clamp(0.6rem,0.45rem+0.3vw,0.82rem)] font-bold text-emerald-400 tabular-nums">
-            {plantProfit ? formatPhp(plantProfit.realizedProfitPhp) : '--'}
+            {plantProfit
+              ? showPrices
+                ? formatPhp(plantProfit.realizedProfitPhp)
+                : `${plantProfit.weekSolarKwh.toFixed(0)} kWh`
+              : '--'}
           </div>
           <div className="font-mono text-[clamp(0.5rem,0.4rem+0.16vw,0.62rem)] text-muted-foreground">
             {plantProfit?.demandOffsetPct !== null && plantProfit?.demandOffsetPct !== undefined
@@ -158,6 +165,7 @@ function BarChartTile({
             hasDemand={plantHasDemand}
             tariffRatePhp={tariffRatePhp}
             exportCreditPhp={exportCreditPhp}
+            showPrices={showPrices}
             compact
           />
         )}
@@ -176,6 +184,7 @@ export function TvChartGridBody({
   exportCreditPhp,
   weeklySeriesByScope,
   weeklyLoadingKeys,
+  showPrices,
 }: TvChartGridBodyProps) {
   return (
     <div
@@ -204,6 +213,7 @@ export function TvChartGridBody({
             exportCreditPhp={exportCreditPhp}
             weeklySeriesByScope={weeklySeriesByScope}
             weeklyLoadingKeys={weeklyLoadingKeys}
+            showPrices={showPrices}
           />
         );
       })}

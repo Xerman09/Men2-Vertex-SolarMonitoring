@@ -15,6 +15,7 @@ import {
   AlertTriangle,
   Layers,
   LayoutGrid,
+  Banknote,
   Radio,
 } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
@@ -61,12 +62,14 @@ interface TvHudBarProps {
   selectedStationId?: string;
   selectedGroupIds?: string[];
   displayMode?: 'slides' | 'grid';
+  showPrices?: boolean;
   onSelectAccount?: (accountId: string) => void;
   onSelectStation?: (stationId: string) => void;
   onToggleGroup?: (groupId: string) => void;
   onClearGroups?: () => void;
   onGroupMenuOpenChange?: (open: boolean) => void;
   onToggleDisplayMode?: () => void;
+  onTogglePrices?: () => void;
   onPrev: () => void;
   onNext: () => void;
   onSelectSlide: (idx: number) => void;
@@ -142,12 +145,14 @@ export function TvHudBar({
   selectedStationId = 'ALL',
   selectedGroupIds = [],
   displayMode = 'slides',
+  showPrices = false,
   onSelectAccount,
   onSelectStation,
   onToggleGroup,
   onClearGroups,
   onGroupMenuOpenChange,
   onToggleDisplayMode,
+  onTogglePrices,
   onPrev,
   onNext,
   onSelectSlide,
@@ -352,6 +357,31 @@ export function TvHudBar({
             >
               <LayoutGrid size={13} aria-hidden="true" />
               <span>Grids</span>
+            </button>
+            <div className="h-5 w-px bg-border/70 mx-0.5" aria-hidden="true" />
+          </>
+        )}
+
+        {onTogglePrices && (
+          <>
+            <button
+              type="button"
+              onClick={onTogglePrices}
+              aria-pressed={showPrices}
+              aria-label="Show prices in TV slides"
+              title={
+                showPrices
+                  ? 'Hide prices (PHP); show energy harvest only'
+                  : 'Show prices (PHP) in the TV slides'
+              }
+              className={`inline-flex min-h-[30px] items-center gap-1.5 rounded-lg border px-2 text-[11px] font-mono font-semibold transition-colors cursor-pointer focus-visible:outline-2 focus-visible:outline-ring touch-manipulation ${
+                showPrices
+                  ? 'border-primary bg-primary text-primary-foreground'
+                  : 'border-border/70 bg-background/80 text-muted-foreground hover:bg-muted hover:text-foreground'
+              }`}
+            >
+              <Banknote size={13} aria-hidden="true" />
+              <span>Prices</span>
             </button>
             <div className="h-5 w-px bg-border/70 mx-0.5" aria-hidden="true" />
           </>

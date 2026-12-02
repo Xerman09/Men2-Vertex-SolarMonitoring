@@ -12,12 +12,14 @@ export function WeeklySolarDemandBars({
   hasDemand,
   tariffRatePhp,
   exportCreditPhp,
+  showPrices = true,
   compact = false,
 }: {
   days: DailyAnalyticsPoint[];
   hasDemand: boolean;
   tariffRatePhp: number;
   exportCreditPhp: number;
+  showPrices?: boolean;
   compact?: boolean;
 }) {
   const maxScaleKwh = Math.max(
@@ -66,7 +68,7 @@ export function WeeklySolarDemandBars({
               style={{ '--tv-stagger': idx } as React.CSSProperties}
               className="tv-kpi-stagger h-full flex flex-col items-center justify-end gap-0.5 font-mono tabular-nums"
             >
-              {!compact && (
+              {!compact && showPrices && (
                 <div className="text-sm sm:text-base font-bold text-emerald-400">
                   {formatPhp(daySavedPhp)}
                 </div>

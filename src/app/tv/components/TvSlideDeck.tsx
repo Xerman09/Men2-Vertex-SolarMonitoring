@@ -47,6 +47,7 @@ interface TvSlideDeckProps {
    * short TV viewports and would cover them.
    */
   showHeaderMeta?: boolean;
+  showPrices?: boolean;
 }
 
 function formatPhp(amount: number): string {
@@ -148,6 +149,7 @@ function TvSlideDeckComponent({
   weeklySeriesByScope = {},
   weeklyLoadingKeys = {},
   showHeaderMeta = true,
+  showPrices = true,
 }: TvSlideDeckProps) {
   const chapterLabel = `${String(slideIndex + 1).padStart(2, '0')} / ${String(
     Math.max(1, totalSlides)
@@ -194,10 +196,14 @@ function TvSlideDeckComponent({
                     <dl className="grid grid-cols-2 gap-x-4 gap-y-1 font-mono text-xs tabular-nums">
                       <dt className="text-muted-foreground">Slide</dt>
                       <dd className="text-right font-semibold">{chapterLabel}</dd>
-                      <dt className="text-muted-foreground">Tariff</dt>
-                      <dd className="text-right font-semibold">
-                        {tariffLabel} (PHP {tariffRatePhp.toFixed(2)}/kWh)
-                      </dd>
+                      {showPrices && (
+                        <>
+                          <dt className="text-muted-foreground">Tariff</dt>
+                          <dd className="text-right font-semibold">
+                            {tariffLabel} (PHP {tariffRatePhp.toFixed(2)}/kWh)
+                          </dd>
+                        </>
+                      )}
                     </dl>
                   }
                 >
@@ -281,7 +287,9 @@ function TvSlideDeckComponent({
                 : slide.kind === 'station'
                   ? `${slide.plant.inverters.length} Inverters · ${slide.plant.capacityKw.toFixed(0)} kWp`
                   : slide.kind === 'financial'
-                    ? `${slide.scopeLabel} · PHP ${tariffRatePhp.toFixed(2)}/kWh`
+                    ? showPrices
+                      ? `${slide.scopeLabel} · PHP ${tariffRatePhp.toFixed(2)}/kWh`
+                      : slide.scopeLabel
                     : slide.kind === 'chart-grid'
                       ? `${slide.plants.length} of ${slide.totalPlants} Plants · ${slide.capacityKw.toFixed(0)} kWp`
                       : `${slide.totalFaults} Fault · ${slide.totalOffline} Offline`}
@@ -300,6 +308,7 @@ function TvSlideDeckComponent({
             exportCreditPhp={exportCreditPhp}
             weeklySeriesByScope={weeklySeriesByScope}
             weeklyLoadingKeys={weeklyLoadingKeys}
+            showPrices={showPrices}
           />
         )}
 
@@ -351,14 +360,19 @@ function TvSlideDeckComponent({
                     <span className="ml-1 text-xs font-semibold text-muted-foreground">kWh</span>
                   </div>
                 </div>
-                <div className="tv-kpi-stagger" style={{ '--tv-stagger': 2 } as React.CSSProperties}>
-                  <div className="font-mono text-[11px] uppercase tracking-[0.14em] text-muted-foreground">
-                    Est. Savings
+                {showPrices && (
+                  <div
+                    className="tv-kpi-stagger"
+                    style={{ '--tv-stagger': 2 } as React.CSSProperties}
+                  >
+                    <div className="font-mono text-[11px] uppercase tracking-[0.14em] text-muted-foreground">
+                      Est. Savings
+                    </div>
+                    <div className="mt-1 font-mono text-2xl sm:text-3xl font-bold text-primary tabular-nums">
+                      {formatPhp(slide.dailyYieldKwh * tariffRatePhp)}
+                    </div>
                   </div>
-                  <div className="mt-1 font-mono text-2xl sm:text-3xl font-bold text-primary tabular-nums">
-                    {formatPhp(slide.dailyYieldKwh * tariffRatePhp)}
-                  </div>
-                </div>
+                )}
                 <div className="tv-kpi-stagger border-t border-border/40 pt-3" style={{ '--tv-stagger': 3 } as React.CSSProperties}>
                   <div className="font-mono text-[11px] uppercase tracking-[0.14em] text-muted-foreground">
                     Facility Load
@@ -446,9 +460,11 @@ function TvSlideDeckComponent({
                           <div className="text-base sm:text-lg font-bold text-emerald-400">
                             {acc.dailyYieldKwh.toFixed(0)} <span className="text-xs sm:text-sm text-muted-foreground">kWh</span>
                           </div>
-                          <div className="text-xs sm:text-sm text-muted-foreground">
-                            {formatPhp(acc.dailyYieldKwh * tariffRatePhp)}
-                          </div>
+                          {showPrices && (
+                            <div className="text-xs sm:text-sm text-muted-foreground">
+                              {formatPhp(acc.dailyYieldKwh * tariffRatePhp)}
+                            </div>
+                          )}
                         </div>
                       </div>
                     );
@@ -560,12 +576,14 @@ function TvSlideDeckComponent({
                     unit={todayDemandKwh !== null ? 'kWh' : undefined}
                     accentClass="text-indigo-400"
                   />
-                  <SlideMetricRow
-                    staggerIndex={3}
-                    label="Today Savings"
-                    value={formatPhp(yieldKwh * tariffRatePhp)}
-                    accentClass="text-emerald-400"
-                  />
+                  {showPrices && (
+                    <SlideMetricRow
+                      staggerIndex={3}
+                      label="Today Savings"
+                      value={formatPhp(yieldKwh * tariffRatePhp)}
+                      accentClass="text-emerald-400"
+                    />
+                  )}
                   <SlideMetricRow
                     staggerIndex={4}
                     label="Today Grid Net"
@@ -753,9 +771,11 @@ function TvSlideDeckComponent({
                           {plant.dailyYieldKwh.toFixed(0)}{' '}
                           <span className="text-xs text-muted-foreground">kWh</span>
                         </div>
-                        <div className="text-[11px] text-emerald-400">
-                          {formatPhp(plant.dailyYieldKwh * tariffRatePhp)}
-                        </div>
+                        {showPrices && (
+                          <div className="text-[11px] text-emerald-400">
+                            {formatPhp(plant.dailyYieldKwh * tariffRatePhp)}
+                          </div>
+                        )}
                       </div>
 
                       <div className="col-span-1 text-right text-base font-bold text-cyan-400">
@@ -793,10 +813,20 @@ function TvSlideDeckComponent({
               <div className="lg:col-span-4 flex flex-col justify-between lg:border-r lg:border-border/50 lg:pr-6 min-h-0 min-w-0">
                 <div className="tv-kpi-stagger" style={{ '--tv-stagger': 0 } as React.CSSProperties}>
                   <div className="font-mono text-xs uppercase tracking-[0.18em] text-muted-foreground">
-                    {hasDemand ? '7-Day Realized Bill Savings' : '7-Day Avoided Cost'}
+                    {showPrices
+                      ? hasDemand
+                        ? '7-Day Realized Bill Savings'
+                        : '7-Day Avoided Cost'
+                      : '7-Day Solar Harvest'}
                   </div>
                   <div className="mt-2 font-mono text-[clamp(1.75rem,1.1rem+2.2vw,3.9rem)] font-bold leading-none tracking-tight text-emerald-400 tabular-nums break-words">
-                    {profit ? formatPhp(profit.realizedProfitPhp) : '--'}
+                    {showPrices
+                      ? profit
+                        ? formatPhp(profit.realizedProfitPhp)
+                        : '--'
+                      : profit
+                        ? `${profit.weekSolarKwh.toFixed(0)} kWh`
+                        : '--'}
                   </div>
                   {hasDemand && profit && profit.demandOffsetPct !== null && (
                     <div className="mt-4 space-y-1.5">
@@ -817,7 +847,7 @@ function TvSlideDeckComponent({
                 </div>
 
                 <div className="divide-y divide-border/45 border-t border-border/50 mt-5">
-                  {hasDemand && profit && (
+                  {showPrices && hasDemand && profit && (
                     <SlideMetricRow
                       staggerIndex={1}
                       label="Baseline → Grid Bill"
@@ -827,13 +857,15 @@ function TvSlideDeckComponent({
                   )}
                   <SlideMetricRow
                     staggerIndex={2}
-                    label="7D Avg / Day"
+                    label={showPrices ? '7D Avg / Day' : '7D Avg Harvest / Day'}
                     value={
                       profit && days.length > 0
-                        ? formatPhp(profit.realizedProfitPhp / days.length)
+                        ? showPrices
+                          ? formatPhp(profit.realizedProfitPhp / days.length)
+                          : `${(profit.weekSolarKwh / Math.max(1, days.length)).toFixed(0)} kWh`
                         : '--'
                     }
-                    accentClass="text-emerald-400"
+                    accentClass={showPrices ? 'text-emerald-400' : 'text-amber-400'}
                   />
                   <SlideMetricRow
                     staggerIndex={3}
@@ -913,7 +945,11 @@ function TvSlideDeckComponent({
                               {plant.plant.stationName}
                             </span>
                             <span className="font-mono text-xs font-semibold text-emerald-400 tabular-nums shrink-0">
-                              {plantProfit ? formatPhp(plantProfit.realizedProfitPhp) : '--'}
+                              {plantProfit
+                                ? showPrices
+                                  ? formatPhp(plantProfit.realizedProfitPhp)
+                                  : `${plantProfit.weekSolarKwh.toFixed(0)} kWh`
+                                : '--'}
                               {plantProfit?.demandOffsetPct !== null && plantProfit?.demandOffsetPct !== undefined
                                 ? ` · ${plantProfit.demandOffsetPct}%`
                                 : ''}
@@ -933,6 +969,7 @@ function TvSlideDeckComponent({
                               hasDemand={plantHasDemand}
                               tariffRatePhp={tariffRatePhp}
                               exportCreditPhp={exportCreditPhp}
+                              showPrices={showPrices}
                               compact
                             />
                           )}
@@ -954,6 +991,7 @@ function TvSlideDeckComponent({
                     hasDemand={hasDemand}
                     tariffRatePhp={tariffRatePhp}
                     exportCreditPhp={exportCreditPhp}
+                    showPrices={showPrices}
                   />
                 )}
               </div>

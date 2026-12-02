@@ -819,7 +819,8 @@ export function getSlideTickerCommentary(
   tariffRatePhp: number,
   weeklySeries: DailyAnalyticsPoint[] | null,
   fleetBrief: TvBriefResult | null,
-  exportCreditPhp = 0
+  exportCreditPhp = 0,
+  showPrices = true
 ): TvTickerCommentary {
   if (!slide) {
     return {
@@ -834,7 +835,7 @@ export function getSlideTickerCommentary(
   switch (slide.kind) {
     case 'overview':
     case 'curve': {
-      if (fleetBrief?.headline) {
+      if (fleetBrief?.headline && showPrices) {
         return { headline: fleetBrief.headline, severity: fleetBrief.severity };
       }
       if (slide.faultCount > 0) {
@@ -853,8 +854,11 @@ export function getSlideTickerCommentary(
         slide.gridNetKw >= 0
           ? `+${slide.gridNetKw.toFixed(1)} kW grid export`
           : `${slide.gridNetKw.toFixed(1)} kW grid import`;
+      const savingsNote = showPrices
+        ? `${formatSavings(slide.dailyYieldKwh)} saved · `
+        : '';
       return {
-        headline: `Solar ${slide.liveSolarKw.toFixed(1)} kW live · ${slide.dailyYieldKwh.toFixed(0)} kWh today · ${formatSavings(slide.dailyYieldKwh)} saved · ${gridStr}`,
+        headline: `Solar ${slide.liveSolarKw.toFixed(1)} kW live · ${slide.dailyYieldKwh.toFixed(0)} kWh today · ${savingsNote}${gridStr}`,
         severity: 'normal',
       };
     }
@@ -884,8 +888,12 @@ export function getSlideTickerCommentary(
       return {
         headline:
           offsetPct !== null
-            ? `${acc.account.name}: Solar offsetting ${offsetPct}% of ${demand.toFixed(1)} kW demand (${formatSavings(acc.dailyYieldKwh)} saved)${spreadNote}`
-            : `${acc.account.name}: ${formatSavings(acc.dailyYieldKwh)} saved across ${acc.plants.length} stations${spreadNote}`,
+            ? showPrices
+              ? `${acc.account.name}: Solar offsetting ${offsetPct}% of ${demand.toFixed(1)} kW demand (${formatSavings(acc.dailyYieldKwh)} saved)${spreadNote}`
+              : `${acc.account.name}: Solar offsetting ${offsetPct}% of ${demand.toFixed(1)} kW demand · ${acc.dailyYieldKwh.toFixed(0)} kWh harvested today${spreadNote}`
+            : showPrices
+              ? `${acc.account.name}: ${formatSavings(acc.dailyYieldKwh)} saved across ${acc.plants.length} stations${spreadNote}`
+              : `${acc.account.name}: ${acc.dailyYieldKwh.toFixed(0)} kWh harvested today across ${acc.plants.length} stations${spreadNote}`,
         severity: acc.offlineCount > 0 ? 'warning' : 'normal',
       };
     }
@@ -940,11 +948,14 @@ export function getSlideTickerCommentary(
           : gridVal < -0.5
             ? `importing ${Math.abs(gridVal).toFixed(1)} kW from grid`
             : 'zero net grid draw';
+      const harvestNote = showPrices
+        ? `${formatSavings(p.dailyYieldKwh)} saved today`
+        : `${p.dailyYieldKwh.toFixed(0)} kWh harvested today`;
       return {
         headline:
           offsetPct !== null
-            ? `${p.plant.stationName}: Covering ${offsetPct}% of ${demand.toFixed(1)} kW load (${gridInsight}) · ${formatSavings(p.dailyYieldKwh)} saved today`
-            : `${p.plant.stationName}: Operating at ${Math.round(p.utilizationPct)}% capacity (${gridInsight}) · ${formatSavings(p.dailyYieldKwh)} saved today`,
+            ? `${p.plant.stationName}: Covering ${offsetPct}% of ${demand.toFixed(1)} kW load (${gridInsight}) · ${harvestNote}`
+            : `${p.plant.stationName}: Operating at ${Math.round(p.utilizationPct)}% capacity (${gridInsight}) · ${harvestNote}`,
         severity: 'normal',
       };
     }
@@ -962,17 +973,23 @@ export function getSlideTickerCommentary(
           : '';
         if (profit.hasDemandData && profit.demandOffsetPct !== null) {
           return {
-            headline: `${slide.title}: PHP ${Math.round(profit.realizedProfitPhp).toLocaleString('en-US')} bill profit (${profit.demandOffsetPct}% of ${profit.weekDemandKwh.toFixed(0)} kWh demand offset)${peakNote}`,
+            headline: showPrices
+              ? `${slide.title}: PHP ${Math.round(profit.realizedProfitPhp).toLocaleString('en-US')} bill profit (${profit.demandOffsetPct}% of ${profit.weekDemandKwh.toFixed(0)} kWh demand offset)${peakNote}`
+              : `${slide.title}: ${profit.weekSolarKwh.toFixed(0)} kWh weekly harvest (${profit.demandOffsetPct}% of ${profit.weekDemandKwh.toFixed(0)} kWh demand offset)${peakNote}`,
             severity: 'normal',
           };
         }
         return {
-          headline: `${slide.title}: PHP ${Math.round(profit.realizedProfitPhp).toLocaleString('en-US')} avoided cost over 7D (${co2Kg.toLocaleString('en-US')} kg CO2 offset)${peakNote}`,
+          headline: showPrices
+            ? `${slide.title}: PHP ${Math.round(profit.realizedProfitPhp).toLocaleString('en-US')} avoided cost over 7D (${co2Kg.toLocaleString('en-US')} kg CO2 offset)${peakNote}`
+            : `${slide.title}: ${profit.weekSolarKwh.toFixed(0)} kWh weekly harvest (${co2Kg.toLocaleString('en-US')} kg CO2 offset)${peakNote}`,
           severity: 'normal',
         };
       }
       return {
-        headline: `${slide.title}: ${slide.dailyYieldKwh.toFixed(0)} kWh today (${formatSavings(slide.dailyYieldKwh)} at PHP ${tariffRatePhp.toFixed(2)}/kWh)`,
+        headline: showPrices
+          ? `${slide.title}: ${slide.dailyYieldKwh.toFixed(0)} kWh today (${formatSavings(slide.dailyYieldKwh)} at PHP ${tariffRatePhp.toFixed(2)}/kWh)`
+          : `${slide.title}: ${slide.dailyYieldKwh.toFixed(0)} kWh today`,
         severity: 'normal',
       };
     }

@@ -899,6 +899,87 @@ describe('TV Slideshow Mode View Model, Isolation & UI', () => {
     expect(barHtml).not.toContain('NaN');
   });
 
+  it('gates monetary readouts behind the Prices option', () => {
+    const { accounts, nodes } = makeMultiTenantFixture();
+    const slides = buildTvSlides(accounts.slice(0, 2), nodes);
+    const financial = slides.find((slide) => slide.kind === 'financial' && !slide.account);
+    expect(financial).toBeDefined();
+
+    const weekly = [
+      {
+        date: '2026-12-01',
+        dayLabel: 'Tue',
+        solarYieldKwh: 302,
+        loadDemandKwh: 200,
+        selfConsumptionKwh: 180,
+        batteryStoredKwh: 0,
+        batteryDischargedKwh: 0,
+        gridExportKwh: 40,
+        gridImportKwh: 20,
+        peakSolarKw: 68.5,
+        performanceRatioPct: 0,
+        specificYieldKwhKwp: 0,
+        savingsUsd: 0,
+        co2AvoidedKg: 0,
+      },
+    ];
+
+    const deckProps = {
+      slide: financial!,
+      slideIndex: 0,
+      totalSlides: slides.length,
+      tariffRatePhp: 13.9,
+      tariffLabel: 'DECORP',
+      weeklySeries: weekly,
+    };
+
+    const withPrices = renderToStaticMarkup(
+      React.createElement(TvSlideDeck, { ...deckProps, showPrices: true })
+    );
+    expect(withPrices).toContain('PHP');
+    expect(withPrices).toContain('Baseline → Grid Bill');
+
+    const withoutPrices = renderToStaticMarkup(
+      React.createElement(TvSlideDeck, { ...deckProps, showPrices: false })
+    );
+    expect(withoutPrices).not.toContain('PHP');
+    expect(withoutPrices).not.toContain('Baseline → Grid Bill');
+    expect(withoutPrices).toContain('7-Day Solar Harvest');
+    expect(withoutPrices).toContain('kWh');
+
+    const station = slides.find((slide) => slide.kind === 'station');
+    expect(station).toBeDefined();
+    const energyTicker = getSlideTickerCommentary(station!, 13.9, null, null, 0, false);
+    expect(energyTicker.headline).not.toContain('PHP');
+    expect(energyTicker.headline).toContain('kWh');
+
+    const hudHtml = renderToStaticMarkup(
+      React.createElement(TvHudBar, {
+        slides,
+        activeIndex: 0,
+        paused: false,
+        intervalSec: DEFAULT_TV_INTERVAL_SEC,
+        progressRatio: 0.5,
+        hudVisible: true,
+        isFullscreen: false,
+        isStale: false,
+        manilaClock: '14:25 PHT',
+        headline: 'Energy harvest view',
+        severity: 'normal',
+        showPrices: false,
+        onTogglePrices: () => {},
+        onPrev: () => {},
+        onNext: () => {},
+        onSelectSlide: () => {},
+        onTogglePause: () => {},
+        onChangeInterval: () => {},
+        onToggleFullscreen: () => {},
+      })
+    );
+    expect(hudHtml).toContain('Prices');
+    expect(hudHtml).toContain('aria-pressed="false"');
+  });
+
   it('excludes internal zero-plant admin login rows while keeping real admin-owned solar accounts', () => {
     const { accounts } = makeMultiTenantFixture();
     const withInternalAdmin: AccountSummary[] = [

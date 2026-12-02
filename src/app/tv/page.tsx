@@ -48,6 +48,7 @@ const HUD_IDLE_HIDE_MS = 3_000;
 const PIXEL_SHIFT_INTERVAL_MS = 10 * 60_000;
 const TV_GROUPS_STORAGE_KEY = 'dsm_tv_group_ids';
 const TV_VIEW_STORAGE_KEY = 'dsm_tv_view_mode_v2';
+const TV_PRICES_STORAGE_KEY = 'dsm_tv_show_prices';
 
 type TvDisplayMode = 'slides' | 'grid';
 
@@ -85,6 +86,8 @@ export default function TvSlideshowPage() {
   // Grids is the default TV view; an explicit ?view=slides or a saved Slides
   // choice opts out.
   const [displayMode, setDisplayMode] = useState<TvDisplayMode>('grid');
+  // Energy-first by default: prices are an explicit opt-in.
+  const [showPrices, setShowPrices] = useState<boolean>(false);
   const hudHoldRef = useRef<boolean>(false);
   const hudSuppressUntilRef = useRef<number>(0);
 
@@ -161,6 +164,31 @@ export default function TvSlideshowPage() {
         const storedView = localStorage.getItem(TV_VIEW_STORAGE_KEY);
         if (storedView === 'grid' || storedView === 'slides') {
           setDisplayMode(storedView);
+        }
+      } catch {
+        // Storage access unavailable
+      }
+    }
+
+    const pricesParam = params.get('prices');
+    if (pricesParam === '1' || pricesParam === 'true') {
+      setShowPrices(true);
+      try {
+        localStorage.setItem(TV_PRICES_STORAGE_KEY, '1');
+      } catch {
+        // Storage access unavailable
+      }
+    } else if (pricesParam === '0' || pricesParam === 'false') {
+      setShowPrices(false);
+      try {
+        localStorage.removeItem(TV_PRICES_STORAGE_KEY);
+      } catch {
+        // Storage access unavailable
+      }
+    } else {
+      try {
+        if (localStorage.getItem(TV_PRICES_STORAGE_KEY) === '1') {
+          setShowPrices(true);
         }
       } catch {
         // Storage access unavailable
@@ -676,6 +704,33 @@ export default function TvSlideshowPage() {
     }
   }, []);
 
+  const updateUrlPrices = useCallback((next: boolean) => {
+    if (typeof window === 'undefined') return;
+    const params = new URLSearchParams(window.location.search);
+    if (next) {
+      params.set('prices', '1');
+    } else {
+      params.delete('prices');
+    }
+    const qs = params.toString();
+    window.history.replaceState(null, '', `${window.location.pathname}${qs ? `?${qs}` : ''}`);
+    try {
+      if (next) {
+        localStorage.setItem(TV_PRICES_STORAGE_KEY, '1');
+      } else {
+        localStorage.removeItem(TV_PRICES_STORAGE_KEY);
+      }
+    } catch {
+      // Storage access unavailable
+    }
+  }, []);
+
+  const handleTogglePrices = useCallback(() => {
+    const next = !showPrices;
+    setShowPrices(next);
+    updateUrlPrices(next);
+  }, [showPrices, updateUrlPrices]);
+
   const updateUrlGroups = useCallback((nextGroupIds: string[]) => {
     if (typeof window === 'undefined') return;
     const params = new URLSearchParams(window.location.search);
@@ -1071,9 +1126,10 @@ export default function TvSlideshowPage() {
         tariffRatePhp,
         effectiveWeeklySeries,
         brief,
-        exportCreditPhp
+        exportCreditPhp,
+        showPrices
       ),
-    [currentSlide, tariffRatePhp, effectiveWeeklySeries, brief, exportCreditPhp]
+    [currentSlide, tariffRatePhp, effectiveWeeklySeries, brief, exportCreditPhp, showPrices]
   );
 
   return (
@@ -1119,6 +1175,7 @@ export default function TvSlideshowPage() {
             weeklySeriesByScope={weeklyByScope}
             weeklyLoadingKeys={weeklyLoadingKeys}
             showHeaderMeta={!hudVisible}
+            showPrices={showPrices}
           />
         </section>
       )}
@@ -1142,12 +1199,14 @@ export default function TvSlideshowPage() {
         selectedStationId={filterStationId}
         selectedGroupIds={selectedGroupIds}
         displayMode={displayMode}
+        showPrices={showPrices}
         onSelectAccount={handleSelectAccount}
         onSelectStation={handleSelectStation}
         onToggleGroup={handleToggleGroup}
         onClearGroups={handleClearGroups}
         onGroupMenuOpenChange={handleGroupMenuOpenChange}
         onToggleDisplayMode={handleToggleDisplayMode}
+        onTogglePrices={handleTogglePrices}
         onPrev={goPrev}
         onNext={goNext}
         onSelectSlide={selectSlide}
