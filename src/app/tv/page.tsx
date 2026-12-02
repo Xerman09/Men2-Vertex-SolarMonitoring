@@ -36,6 +36,8 @@ import {
   filterTvAuthorizedAccounts,
   getSlideTickerCommentary,
   getTvScopeKey,
+  mergeTvDailySeries,
+  type TvSlide,
 } from './types';
 
 const AGGREGATE_POLL_MS = 30_000;
@@ -247,6 +249,8 @@ export default function TvSlideshowPage() {
     [groupOptions, selectedGroupIds]
   );
 
+  const isGroupScoped = selectedGroupIds.length > 0;
+
   const selectedGroupPlantKeys = useMemo(
     () => resolveSelectedPlantGroupKeys(plantGroups, selectedGroupIds),
     [plantGroups, selectedGroupIds]
@@ -447,28 +451,68 @@ export default function TvSlideshowPage() {
     [isInitialized, user]
   );
 
-  // Trigger weekly analytics load when displaying any financial slide
+  /**
+   * Load the 7D series a slide needs. Account chart grids are backed by
+   * station-scoped requests in group mode, so the account-wide scope (which
+   * would include ungrouped plants) is intentionally skipped there.
+   */
+  const ensureWeeklyForSlide = useCallback(
+    (slide: TvSlide) => {
+      if (
+        slide.kind === 'financial' &&
+        !slide.account &&
+        slide.groupPlantScopes &&
+        slide.groupPlantScopes.length > 0
+      ) {
+        for (const scope of slide.groupPlantScopes) {
+          ensureWeeklySeriesForScope(scope);
+        }
+        return;
+      }
+
+      const account =
+        slide.kind === 'account'
+          ? slide.account
+          : slide.kind === 'financial' && slide.account
+            ? slide.account
+            : null;
+
+      if (account) {
+        for (const plant of account.plants) {
+          ensureWeeklySeriesForScope({
+            accountId: account.account.id,
+            stationId: String(plant.plant.stationId),
+          });
+        }
+        if (!isGroupScoped) ensureWeeklySeriesForScope(slide.scope);
+        return;
+      }
+
+      if (
+        slide.kind === 'financial' ||
+        slide.kind === 'station' ||
+        slide.kind === 'account' ||
+        slide.kind === 'curve'
+      ) {
+        ensureWeeklySeriesForScope(slide.scope);
+      }
+    },
+    [ensureWeeklySeriesForScope, isGroupScoped]
+  );
+
+  // Trigger weekly analytics load when displaying any chart-bearing slide.
   const currentSlide = slides[activeIndex] || null;
   useEffect(() => {
+    if (!currentSlide) return;
     if (
-      !currentSlide ||
-      (currentSlide.kind !== 'financial' &&
-        currentSlide.kind !== 'station' &&
-        currentSlide.kind !== 'account' &&
-        currentSlide.kind !== 'curve')
+      currentSlide.kind === 'financial' ||
+      currentSlide.kind === 'station' ||
+      currentSlide.kind === 'account' ||
+      currentSlide.kind === 'curve'
     ) {
-      return;
+      ensureWeeklyForSlide(currentSlide);
     }
-    ensureWeeklySeriesForScope(currentSlide.scope);
-    if (currentSlide.kind === 'financial' && currentSlide.account?.plants?.length) {
-      for (const plant of currentSlide.account.plants) {
-        ensureWeeklySeriesForScope({
-          accountId: currentSlide.account.account.id,
-          stationId: String(plant.plant.stationId),
-        });
-      }
-    }
-  }, [currentSlide, ensureWeeklySeriesForScope]);
+  }, [currentSlide, ensureWeeklyForSlide]);
 
   // Manila clock ticker + anti-burn-in pixel shift every 10 minutes
   useEffect(() => {
@@ -785,8 +829,8 @@ export default function TvSlideshowPage() {
           if (preloadedIndex !== nextIdx && slides[nextIdx]) {
             preloadedIndex = nextIdx;
             const nextSlide = slides[nextIdx];
-            if (nextSlide.kind === 'financial') {
-              ensureWeeklySeriesForScope(nextSlide.scope);
+            if (nextSlide.kind === 'financial' || nextSlide.kind === 'account') {
+              ensureWeeklyForSlide(nextSlide);
             } else if (nextSlide.kind !== 'grid') {
               // Grid pages render live KPIs only; no history request needed.
               void loadScopedHistory(nextSlide.scope, getManilaToday(), false);
@@ -803,7 +847,7 @@ export default function TvSlideshowPage() {
     }, tickMs);
 
     return () => clearInterval(timer);
-  }, [paused, intervalSec, slides, activeIndex, ensureWeeklySeriesForScope]);
+  }, [paused, intervalSec, slides, activeIndex, ensureWeeklyForSlide]);
 
   // Announce slide change after initial load for screen readers
   useEffect(() => {
@@ -849,8 +893,100 @@ export default function TvSlideshowPage() {
   }, [goPrev, goNext, toggleFullscreen, hideHud]);
 
   const currentScopeKey = currentSlide ? getTvScopeKey(currentSlide.scope) : 'FLEET';
-  const currentWeeklySeries = weeklyByScope[currentScopeKey]?.series ?? null;
-  const currentWeeklyLoading = Boolean(weeklyLoadingKeys[currentScopeKey]);
+
+  // In group mode, account chart slides must total only the filtered plants.
+  // Build that total from the already station-scoped 7D series instead of the
+  // account-wide scope, which would include ungrouped plants.
+  const scopedAccountWeeklySeries = useMemo(() => {
+    if (!isGroupScoped || !currentSlide) return null;
+    const account =
+      currentSlide.kind === 'account'
+        ? currentSlide.account
+        : currentSlide.kind === 'financial'
+          ? currentSlide.account
+          : null;
+    if (!account || account.plants.length < 2) return null;
+
+    const seriesList: DailyAnalyticsPoint[][] = [];
+    for (const plant of account.plants) {
+      const key = getTvScopeKey({
+        accountId: account.account.id,
+        stationId: String(plant.plant.stationId),
+      });
+      if (weeklyLoadingKeys[key]) return null;
+      const series = weeklyByScope[key]?.series;
+      if (!series || series.length === 0) return null;
+      seriesList.push(series);
+    }
+    if (seriesList.length !== account.plants.length) return null;
+    return mergeTvDailySeries(seriesList);
+  }, [isGroupScoped, currentSlide, weeklyByScope, weeklyLoadingKeys]);
+
+  const groupPlantScopes =
+    currentSlide?.kind === 'financial' && !currentSlide.account
+      ? currentSlide.groupPlantScopes
+      : undefined;
+
+  const scopedGroupWeeklySeries = useMemo(() => {
+    if (!isGroupScoped || !groupPlantScopes || groupPlantScopes.length === 0) return null;
+    const seriesList: DailyAnalyticsPoint[][] = [];
+    for (const scope of groupPlantScopes) {
+      const key = getTvScopeKey(scope);
+      if (weeklyLoadingKeys[key]) return null;
+      const series = weeklyByScope[key]?.series;
+      if (!series || series.length === 0) return null;
+      seriesList.push(series);
+    }
+    return seriesList.length === groupPlantScopes.length ? mergeTvDailySeries(seriesList) : null;
+  }, [isGroupScoped, groupPlantScopes, weeklyByScope, weeklyLoadingKeys]);
+
+  const isAccountChartSlide =
+    currentSlide?.kind === 'account' ||
+    (currentSlide?.kind === 'financial' && Boolean(currentSlide.account));
+  const isGroupFinancialSlide = isGroupScoped && Boolean(groupPlantScopes?.length);
+  const effectiveWeeklySeries = isGroupFinancialSlide
+    ? scopedGroupWeeklySeries
+    : isGroupScoped && isAccountChartSlide
+      ? scopedAccountWeeklySeries
+      : (weeklyByScope[currentScopeKey]?.series ?? null);
+
+  const effectiveWeeklyLoading = useMemo(() => {
+    if (isGroupFinancialSlide && groupPlantScopes) {
+      return groupPlantScopes.some((scope) => Boolean(weeklyLoadingKeys[getTvScopeKey(scope)]));
+    }
+    if (isGroupScoped && currentSlide?.kind === 'account') {
+      return currentSlide.account.plants.some((plant) =>
+        Boolean(
+          weeklyLoadingKeys[
+            getTvScopeKey({
+              accountId: currentSlide.account.account.id,
+              stationId: String(plant.plant.stationId),
+            })
+          ]
+        )
+      );
+    }
+    if (isGroupScoped && currentSlide?.kind === 'financial' && currentSlide.account) {
+      return currentSlide.account.plants.some((plant) =>
+        Boolean(
+          weeklyLoadingKeys[
+            getTvScopeKey({
+              accountId: currentSlide.account!.account.id,
+              stationId: String(plant.plant.stationId),
+            })
+          ]
+        )
+      );
+    }
+    return Boolean(weeklyLoadingKeys[currentScopeKey]);
+  }, [
+    isGroupScoped,
+    isGroupFinancialSlide,
+    groupPlantScopes,
+    currentSlide,
+    weeklyLoadingKeys,
+    currentScopeKey,
+  ]);
 
   const shift = SHIFT_OFFSETS[shiftIndex];
   const progressRatio = slides.length <= 1 ? 1 : elapsedMs / (intervalSec * 1000);
@@ -871,11 +1007,11 @@ export default function TvSlideshowPage() {
       getSlideTickerCommentary(
         currentSlide,
         tariffRatePhp,
-        currentWeeklySeries,
+        effectiveWeeklySeries,
         brief,
         exportCreditPhp
       ),
-    [currentSlide, tariffRatePhp, currentWeeklySeries, brief, exportCreditPhp]
+    [currentSlide, tariffRatePhp, effectiveWeeklySeries, brief, exportCreditPhp]
   );
 
   return (
@@ -916,8 +1052,8 @@ export default function TvSlideshowPage() {
             tariffRatePhp={tariffRatePhp}
             exportCreditPhp={exportCreditPhp}
             tariffLabel={tariffLabel}
-            weeklySeries={currentWeeklySeries}
-            weeklyLoading={currentWeeklyLoading}
+            weeklySeries={effectiveWeeklySeries}
+            weeklyLoading={effectiveWeeklyLoading}
             weeklySeriesByScope={weeklyByScope}
             weeklyLoadingKeys={weeklyLoadingKeys}
             showHeaderMeta={!hudVisible}

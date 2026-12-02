@@ -112,6 +112,11 @@ export interface TvFinancialSlide {
   capacityKw: number;
   accounts: FleetAccountNode[];
   account?: FleetAccountNode;
+  /**
+   * Station scopes backing a group-level financial slide. The page merges
+   * these station-scoped series so the 7D bars only include grouped plants.
+   */
+  groupPlantScopes?: HistoryScope[];
 }
 
 export interface TvGridSlide {
@@ -232,10 +237,10 @@ export interface BuildTvSlidesOptions {
   filterAccountId?: string | null;
   filterStationId?: string | null;
   /**
-   * Human-readable label for an active plant-group filter. Group mode renders
-   * station-scoped history plus a live group overview; account/fleet history
-   * slides are omitted because those endpoints cannot represent an arbitrary
-   * cross-account station subset.
+   * Human-readable label for an active plant-group filter. Group mode keeps
+   * station-scoped history and restores per-plant account chart grids for the
+   * filtered plants; only fleet-level history slides are omitted because the
+   * fleet history endpoint cannot represent an arbitrary station subset.
    */
   groupLabel?: string | null;
 }
@@ -345,11 +350,10 @@ export function buildTvSlides(
         ? { accountId: scopedTree[0].account.id }
         : {};
 
-  // Plant-group scoping can mix arbitrary stations across accounts, but the
-  // history and brief endpoints only aggregate whole accounts or single
-  // stations. Group mode therefore renders station-scoped history plus an
-  // overview computed from live telemetry, and skips account/fleet history
-  // slides that would otherwise leak ungrouped plants into the charts.
+  // Plant-group scoping can mix arbitrary stations across accounts. Account
+  // chart grids are safe because each chart is station-scoped; fleet-level
+  // history slides are omitted because the fleet endpoint cannot represent an
+  // arbitrary station subset without including ungrouped plants.
   const isGroupScope = Boolean(groupLabel);
   const showGroupOverview =
     isGroupScope && (scopedTree.length > 1 || summary.allPlants.length > 1);
@@ -397,21 +401,33 @@ export function buildTvSlides(
     }
   }
 
-  // 2. ACCOUNTS: Account Rollups (Live Telemetry & Account 7D Analytics) after Stations/Plants
-  if (!reqSta && !isGroupScope) {
+  // 2. ACCOUNTS: Per-plant chart grids (line + bar) and account rollups.
+  // In group mode the account's plants are already filtered, so the per-plant
+  // grid is correctly scoped; chart data is loaded per station (/history?station_id).
+  if (!reqSta) {
     for (const acc of scopedTree) {
-      if (scopedTree.length === 1 && acc.plants.length === 1) {
+      if (isGroupScope) {
+        // A single filtered plant already has its station chart slide.
+        if (acc.plants.length < 2) continue;
+      } else if (scopedTree.length === 1 && acc.plants.length === 1) {
         continue;
       }
+
       const accScope: HistoryScope = { accountId: acc.account.id };
-      const stationCountLabel = `All ${acc.plants.length} ${
-        acc.plants.length === 1 ? 'Station' : 'Stations'
-      }`;
+      const stationCountLabel = isGroupScope
+        ? `${groupLabel} · ${acc.plants.length} ${
+            acc.plants.length === 1 ? 'Station' : 'Stations'
+          }`
+        : `All ${acc.plants.length} ${acc.plants.length === 1 ? 'Station' : 'Stations'}`;
 
       slides.push({
         id: `account-${acc.account.id}`,
         kind: 'account',
-        title: `${acc.account.name} · Account Total (${stationCountLabel})`,
+        title: isGroupScope
+          ? `${acc.account.name} · ${groupLabel} (${acc.plants.length} ${
+              acc.plants.length === 1 ? 'Station' : 'Stations'
+            })`
+          : `${acc.account.name} · Account Total (${stationCountLabel})`,
         scope: accScope,
         account: acc,
       });
@@ -419,7 +435,9 @@ export function buildTvSlides(
       slides.push({
         id: `financial-acc-${acc.account.id}`,
         kind: 'financial',
-        title: `${acc.account.name} · Stations 7D Analytics`,
+        title: isGroupScope
+          ? `${acc.account.name} · ${groupLabel} · 7D`
+          : `${acc.account.name} · Stations 7D Analytics`,
         scope: accScope,
         scopeLabel: stationCountLabel,
         liveSolarKw: acc.livePowerKw,
@@ -431,7 +449,30 @@ export function buildTvSlides(
     }
   }
 
-  // 3. EXECUTIVE SUMMARY: Consolidated Overview, Fleet Curve, & 7D Fleet Summary
+  // 3. GROUP 7D TOTAL: For a cross-account group, merge per-station series so
+  // the bar-graph slide totals only grouped plants (the fleet history endpoint
+  // cannot represent this subset).
+  if (isGroupScope && !reqSta && scopedTree.length > 1) {
+    slides.push({
+      id: 'financial-group',
+      kind: 'financial',
+      title: `${groupLabel} · 7D`,
+      scope: {},
+      scopeLabel: `${scopedTree.length} Accounts · ${summary.allPlants.length} Stations`,
+      liveSolarKw: summary.liveSolarKw,
+      dailyYieldKwh: summary.dailyYieldKwh,
+      capacityKw: summary.capacityKw,
+      accounts: scopedTree,
+      groupPlantScopes: scopedTree.flatMap((acc) =>
+        acc.plants.map((plant) => ({
+          accountId: acc.account.id,
+          stationId: String(plant.plant.stationId),
+        }))
+      ),
+    });
+  }
+
+  // 4. EXECUTIVE SUMMARY: Consolidated Overview, Fleet Curve, & 7D Fleet Summary
   if (!reqSta && (scopedTree.length > 1 || showGroupOverview)) {
     slides.push({
       id: 'overview',
@@ -710,6 +751,49 @@ export function computeTvWeeklyProfitSummary(
     realizedProfitPhp,
     demandOffsetPct,
   };
+}
+
+/**
+ * Merges station-scoped 7D daily series into a correct subset total. Used when
+ * a group filter selects only some plants of an account, so account-level
+ * history slides can still show genuine totals without fetching account-wide
+ * data that would include ungrouped plants.
+ */
+export function mergeTvDailySeries(
+  seriesList: Array<DailyAnalyticsPoint[] | null | undefined>
+): DailyAnalyticsPoint[] {
+  const byDate = new Map<string, DailyAnalyticsPoint>();
+
+  for (const series of seriesList) {
+    if (!Array.isArray(series)) continue;
+    for (const point of series) {
+      if (!point || typeof point.date !== 'string' || point.date.length === 0) continue;
+      const existing = byDate.get(point.date);
+      if (!existing) {
+        byDate.set(point.date, {
+          ...point,
+          performanceRatioPct: 0,
+          specificYieldKwhKwp: 0,
+        });
+        continue;
+      }
+      existing.solarYieldKwh += point.solarYieldKwh || 0;
+      existing.loadDemandKwh += point.loadDemandKwh || 0;
+      existing.selfConsumptionKwh += point.selfConsumptionKwh || 0;
+      existing.batteryStoredKwh += point.batteryStoredKwh || 0;
+      existing.batteryDischargedKwh += point.batteryDischargedKwh || 0;
+      existing.gridExportKwh += point.gridExportKwh || 0;
+      existing.gridImportKwh += point.gridImportKwh || 0;
+      existing.peakSolarKw = Math.max(existing.peakSolarKw || 0, point.peakSolarKw || 0);
+      existing.savingsUsd += point.savingsUsd || 0;
+      existing.co2AvoidedKg += point.co2AvoidedKg || 0;
+      if (point.savingsPhp !== undefined) {
+        existing.savingsPhp = (existing.savingsPhp ?? 0) + point.savingsPhp;
+      }
+    }
+  }
+
+  return [...byDate.values()].sort((a, b) => a.date.localeCompare(b.date));
 }
 
 export interface TvTickerCommentary {

@@ -9,6 +9,7 @@ import {
   filterTvAuthorizedAccounts,
   getSlideTickerCommentary,
   getTvScopeKey,
+  mergeTvDailySeries,
 } from '../types';
 import { TvSlideDeck } from '../components/TvSlideDeck';
 import { DEFAULT_TV_INTERVAL_SEC, TvHudBar } from '../components/TvHudBar';
@@ -523,8 +524,8 @@ describe('TV Slideshow Mode View Model, Isolation & UI', () => {
     expect(scopedSlides.some((slide) => slide.id.includes('st-102'))).toBe(false);
 
     // Group mode renders a live group overview plus correctly station-scoped
-    // history slides. Account/fleet history slides are skipped because those
-    // endpoints cannot represent an arbitrary cross-account station subset.
+    // history slides. These accounts each have one filtered plant, so there is
+    // no duplicate account chart slide; fleet history remains omitted.
     const overview = scopedSlides.find((slide) => slide.kind === 'overview');
     expect(overview?.title).toBe('North Luzon Summary');
     if (overview?.kind === 'overview') {
@@ -537,6 +538,18 @@ describe('TV Slideshow Mode View Model, Isolation & UI', () => {
     expect(scopedSlides.some((slide) => slide.id === 'fleet-curve')).toBe(false);
     expect(scopedSlides.some((slide) => slide.id === 'financial-fleet')).toBe(false);
     expect(scopedSlides.some((slide) => slide.kind === 'account')).toBe(false);
+
+    // Cross-account groups keep a 7D bar slide, but it is backed by per-station
+    // scopes so only grouped plants contribute.
+    const groupFinancial = scopedSlides.find((slide) => slide.id === 'financial-group');
+    expect(groupFinancial?.title).toBe('North Luzon · 7D');
+    if (groupFinancial?.kind === 'financial') {
+      expect(groupFinancial.account).toBeUndefined();
+      expect(groupFinancial.groupPlantScopes).toEqual([
+        { accountId: 'acc-hanvin', stationId: 'st-101' },
+        { accountId: 'acc-tenant-b', stationId: 'st-202' },
+      ]);
+    }
 
     const hudCommon = {
       slides: scopedSlides,
@@ -757,6 +770,133 @@ describe('TV Slideshow Mode View Model, Isolation & UI', () => {
     expect(toggleHtml).toContain('aria-pressed="true"');
     expect(toggleHtml).toContain('Show grouped plants in a 2 by 2 grid');
     expect(toggleHtml).toContain('All Groups');
+  });
+
+  it('restores grouped account chart grids with per-plant scoping', () => {
+    const { accounts, nodes } = makeMultiTenantFixture();
+    const hanvin = accounts[0];
+    const group: PlantGroup = {
+      id: 'pg_00000000-0000-4000-8000-000000000031',
+      name: 'Hanvin Pair',
+      plants: [
+        { accountId: 'acc-hanvin', stationId: 'st-101' },
+        { accountId: 'acc-hanvin', stationId: 'st-102' },
+      ],
+      createdAt: '2026-12-01T00:00:00.000Z',
+      updatedAt: '2026-12-01T00:00:00.000Z',
+    };
+    const keys = resolveSelectedPlantGroupKeys([group], [group.id]);
+    const filtered = filterAccountsByPlantGroupKeys([hanvin], keys);
+
+    const slides = buildTvSlides(filtered, nodes, { groupLabel: group.name });
+    expect(slides.map((slide) => slide.kind)).toEqual([
+      'station',
+      'financial',
+      'station',
+      'financial',
+      'account',
+      'financial',
+      'overview',
+    ]);
+    expect(slides.some((slide) => slide.kind === 'overview')).toBe(true);
+    expect(slides.some((slide) => slide.id === 'fleet-curve')).toBe(false);
+    expect(slides.some((slide) => slide.id === 'financial-fleet')).toBe(false);
+
+    const accountSlide = slides.find((slide) => slide.kind === 'account');
+    expect(accountSlide?.title).toBe('Hanvin Solar · Hanvin Pair (2 Stations)');
+    if (accountSlide?.kind === 'account') {
+      expect(accountSlide.account.plants.map((plant) => plant.plant.stationName)).toEqual([
+        'Dagupan Main',
+        'Hanvin Branch',
+      ]);
+    }
+
+    const financialAccountSlide = slides.find(
+      (slide) => slide.kind === 'financial' && Boolean(slide.account)
+    );
+    expect(financialAccountSlide?.title).toBe('Hanvin Solar · Hanvin Pair · 7D');
+    if (financialAccountSlide?.kind === 'financial') {
+      expect(financialAccountSlide.account?.plants).toHaveLength(2);
+      expect(financialAccountSlide.scope).toEqual({ accountId: 'acc-hanvin' });
+    }
+
+    const accountHtml = renderToStaticMarkup(
+      React.createElement(TvSlideDeck, {
+        slide: accountSlide!,
+        slideIndex: 4,
+        totalSlides: slides.length,
+        tariffRatePhp: 13.9,
+        tariffLabel: 'DECORP',
+        weeklySeries: [
+          {
+            date: '2026-12-01',
+            dayLabel: 'Tue',
+            solarYieldKwh: 302,
+            loadDemandKwh: 200,
+            selfConsumptionKwh: 180,
+            batteryStoredKwh: 0,
+            batteryDischargedKwh: 0,
+            gridExportKwh: 40,
+            gridImportKwh: 20,
+            peakSolarKw: 68.5,
+            performanceRatioPct: 0,
+            specificYieldKwhKwp: 0,
+            savingsUsd: 0,
+            co2AvoidedKg: 0,
+          },
+        ],
+      })
+    );
+    expect(accountHtml).toContain('Dagupan Main');
+    expect(accountHtml).toContain('Hanvin Branch');
+    expect(accountHtml).toContain('Today Demand');
+    expect(accountHtml).not.toContain('NaN');
+  });
+
+  it('merges station-scoped daily series into a correctly summed subset total', () => {
+    const makePoint = (
+      date: string,
+      solarYieldKwh: number,
+      loadDemandKwh: number,
+      gridExportKwh: number
+    ) => ({
+      date,
+      dayLabel: 'Tue',
+      solarYieldKwh,
+      loadDemandKwh,
+      selfConsumptionKwh: solarYieldKwh - gridExportKwh,
+      batteryStoredKwh: 1,
+      batteryDischargedKwh: 2,
+      gridExportKwh,
+      gridImportKwh: loadDemandKwh - solarYieldKwh + gridExportKwh,
+      peakSolarKw: solarYieldKwh / 2,
+      performanceRatioPct: 80,
+      specificYieldKwhKwp: 2,
+      savingsUsd: 1,
+      co2AvoidedKg: 10,
+    });
+
+    const merged = mergeTvDailySeries([
+      [makePoint('2026-12-01', 100, 60, 20), makePoint('2026-12-02', 80, 50, 10)],
+      [makePoint('2026-12-01', 50, 40, 5)],
+      null,
+    ]);
+    expect(merged).toHaveLength(2);
+    expect(merged[0]).toMatchObject({
+      date: '2026-12-01',
+      solarYieldKwh: 150,
+      loadDemandKwh: 100,
+      selfConsumptionKwh: 125,
+      batteryStoredKwh: 2,
+      batteryDischargedKwh: 4,
+      gridExportKwh: 25,
+      peakSolarKw: 50,
+      savingsUsd: 2,
+      co2AvoidedKg: 20,
+    });
+    expect(merged[0].performanceRatioPct).toBe(0);
+    expect(merged[0].specificYieldKwhKwp).toBe(0);
+    expect(merged[1].solarYieldKwh).toBe(80);
   });
 
   it('excludes internal zero-plant admin login rows while keeping real admin-owned solar accounts', () => {
