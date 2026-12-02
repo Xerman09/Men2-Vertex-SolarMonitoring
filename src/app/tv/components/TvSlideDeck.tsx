@@ -7,7 +7,6 @@ import {
   WifiOff,
   Building2,
   Layers,
-  LayoutGrid,
   Leaf,
   Activity,
 } from 'lucide-react';
@@ -21,7 +20,6 @@ import {
 import { getManilaToday } from '@/lib/manila-time';
 import type { DailyAnalyticsPoint } from '@/lib/analytics-data';
 import { computeTvWeeklyProfitSummary, getTvScopeKey, type TvSlide } from '../types';
-import { TvGridSlideBody } from './TvGridSlideBody';
 
 interface WeeklyScopeCacheEntry {
   series: DailyAnalyticsPoint[] | null;
@@ -65,15 +63,13 @@ function getSlideEyebrow(slide: TvSlide): string {
     case 'curve':
       return 'FLEET DIURNAL TELEMETRY';
     case 'account':
-      return 'ACCOUNT TOTAL · ALL STATIONS';
+      return 'ACCOUNT · STATION CHART GRID';
     case 'account-stations':
       return 'STATION BENCHMARK';
     case 'station':
       return `STATION · ${slide.accountName}`;
     case 'financial':
       return '7-DAY HARVEST & FINANCIAL YIELD';
-    case 'grid':
-      return 'GROUPED PLANTS · 2 × 2 WALL';
     case 'triage':
       return 'ASSET HEALTH TRIAGE';
   }
@@ -121,8 +117,6 @@ function HeaderIcon({ slide }: { slide: TvSlide }) {
       return <Layers size={22} className="text-primary" aria-hidden="true" />;
     case 'financial':
       return <Leaf size={22} className="text-emerald-400" aria-hidden="true" />;
-    case 'grid':
-      return <LayoutGrid size={22} className="text-primary" aria-hidden="true" />;
     case 'triage':
       return <AlertTriangle size={22} className="text-rose-400" aria-hidden="true" />;
     default:
@@ -276,9 +270,9 @@ export function TvSlideDeck({
             <div className="flex items-center gap-2.5 min-w-0 mt-0.5">
               <h1
                 className={`text-[clamp(1.45rem,1rem+1.55vw,2.65rem)] leading-tight font-bold tracking-tight text-foreground truncate ${
-                  slide.kind === 'grid' && !showHeaderMeta
-                    ? 'max-w-[calc(100vw_-_var(--tv-hud-dock-width,46rem)_-_9rem)]'
-                    : ''
+                  showHeaderMeta
+                    ? ''
+                    : 'max-w-[calc(100vw_-_var(--tv-hud-dock-width,46rem)_-_9rem)]'
                 }`}
               >
                 <HoverInfo
@@ -302,9 +296,7 @@ export function TvSlideDeck({
 
               {showHeaderMeta && (
                 <>
-                  {((slide.kind === 'overview' ||
-                    slide.kind === 'curve' ||
-                    slide.kind === 'grid') &&
+                  {((slide.kind === 'overview' || slide.kind === 'curve') &&
                     slide.faultCount > 0) && (
                     <Badge
                       data-tv-header-badge
@@ -314,9 +306,7 @@ export function TvSlideDeck({
                       {slide.faultCount} Fault
                     </Badge>
                   )}
-                  {((slide.kind === 'overview' ||
-                    slide.kind === 'curve' ||
-                    slide.kind === 'grid') &&
+                  {((slide.kind === 'overview' || slide.kind === 'curve') &&
                     slide.offlineCount > 0) && (
                     <Badge
                       data-tv-header-badge
@@ -377,9 +367,7 @@ export function TvSlideDeck({
                   ? `${slide.plant.inverters.length} Inverters · ${slide.plant.capacityKw.toFixed(0)} kWp`
                   : slide.kind === 'financial'
                     ? `${slide.scopeLabel} · PHP ${tariffRatePhp.toFixed(2)}/kWh`
-                    : slide.kind === 'grid'
-                      ? `${slide.plants.length} of ${slide.totalPlants} Plants · ${slide.capacityKw.toFixed(0)} kWp`
-                      : `${slide.totalFaults} Fault · ${slide.totalOffline} Offline`}
+                    : `${slide.totalFaults} Fault · ${slide.totalOffline} Offline`}
             </span>
           </div>
         )}
@@ -387,11 +375,6 @@ export function TvSlideDeck({
 
       {/* Main Slide Body Stage (non-scrolling executive 16:9 canvas) */}
       <div className="flex flex-1 min-h-0 flex-col px-[clamp(1.5rem,3.5vw,3.5rem)] py-[clamp(1rem,2.4vh,2rem)]">
-        {/* 0. GROUPED PLANTS 2x2 WALL */}
-        {slide.kind === 'grid' && (
-          <TvGridSlideBody slide={slide} tariffRatePhp={tariffRatePhp} />
-        )}
-
         {/* 1. MASTER A: FLEET OVERVIEW (Left Hero Metric + Right Portfolio Table) */}
         {slide.kind === 'overview' && (
           <div className="grid flex-1 min-h-0 grid-cols-1 lg:grid-cols-12 gap-6 xl:gap-8 items-stretch">

@@ -31,11 +31,11 @@ import {
 } from './components/TvHudBar';
 import { TvSlideDeck } from './components/TvSlideDeck';
 import {
-  buildTvGridSlides,
   buildTvSlides,
   filterTvAuthorizedAccounts,
   getSlideTickerCommentary,
   getTvScopeKey,
+  isTvChartGridSlide,
   mergeTvDailySeries,
   type TvSlide,
 } from './types';
@@ -290,31 +290,21 @@ export default function TvSlideshowPage() {
     return list;
   }, [groupScopedAccounts, filterAccountId]);
 
-  const gridSlides = useMemo(
+  const baseSlides = useMemo(
     () =>
-      buildTvGridSlides(
-        visibleGroups,
-        selectedGroupIds,
-        authorizedAccounts,
-        aggregate?.nodes || []
-      ),
-    [visibleGroups, selectedGroupIds, authorizedAccounts, aggregate?.nodes]
-  );
-
-  const slides = useMemo(
-    () =>
-      displayMode === 'grid'
-        ? gridSlides
-        : buildTvSlides(groupScopedAccounts, aggregate?.nodes || [], {
-            isConsumer,
-            priorityStationId: brief?.priorityStationId,
-            filterAccountId: filterAccountId !== 'ALL' ? filterAccountId : null,
-            filterStationId: filterStationId !== 'ALL' ? filterStationId : null,
-            groupLabel: groupScopeLabel,
-          }),
+      buildTvSlides(groupScopedAccounts, aggregate?.nodes || [], {
+        isConsumer,
+        priorityStationId: brief?.priorityStationId,
+        // Grid mode is account/group-level; station pinning would suppress the
+        // chart grids entirely, so it is ignored while the grid filter is on.
+        filterAccountId:
+          displayMode !== 'grid' && filterAccountId !== 'ALL' ? filterAccountId : null,
+        filterStationId:
+          displayMode !== 'grid' && filterStationId !== 'ALL' ? filterStationId : null,
+        groupLabel: groupScopeLabel,
+      }),
     [
       displayMode,
-      gridSlides,
       groupScopedAccounts,
       aggregate?.nodes,
       isConsumer,
@@ -323,6 +313,17 @@ export default function TvSlideshowPage() {
       filterStationId,
       groupScopeLabel,
     ]
+  );
+
+  // Grid mode keeps only the chart-grid slides themselves: account line grids,
+  // account 7D bar grids, and the cross-account group 7D bar chart. Individual
+  // station slides, the fleet curve, overview, and triage are excluded.
+  const slides = useMemo(
+    () =>
+      displayMode === 'grid'
+        ? baseSlides.filter(isTvChartGridSlide)
+        : baseSlides,
+    [displayMode, baseSlides]
   );
 
   // Clamp activeIndex if slides count changes (e.g. scope filter or triage slide changes)
@@ -674,7 +675,7 @@ export default function TvSlideshowPage() {
   }, []);
 
   // Fall back to the normal slide deck when the last group disappears while the
-  // grid wall is active, so the kiosk never gets stuck on an empty grid view.
+  // grid filter is active, so the kiosk never gets stuck on an empty view.
   useEffect(() => {
     if (displayMode !== 'grid' || !groupsInitialized || !groupsSynced) return;
     if (visibleGroups.length > 0) return;
@@ -831,8 +832,7 @@ export default function TvSlideshowPage() {
             const nextSlide = slides[nextIdx];
             if (nextSlide.kind === 'financial' || nextSlide.kind === 'account') {
               ensureWeeklyForSlide(nextSlide);
-            } else if (nextSlide.kind !== 'grid') {
-              // Grid pages render live KPIs only; no history request needed.
+            } else {
               void loadScopedHistory(nextSlide.scope, getManilaToday(), false);
             }
           }
@@ -996,8 +996,8 @@ export default function TvSlideshowPage() {
   const emptyStateHeading =
     displayMode === 'grid'
       ? selectedGroupIds.length > 0
-        ? 'No Plants in Selected Groups'
-        : 'No Grouped Plants'
+        ? 'No Chart Grids for Selected Groups'
+        : 'No Chart Grids Available'
       : selectedGroupIds.length > 0
         ? 'No Plants in Selected Groups'
         : 'No Authorized Stations';

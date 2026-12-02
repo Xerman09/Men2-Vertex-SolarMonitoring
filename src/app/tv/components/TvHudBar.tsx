@@ -343,8 +343,8 @@ export function TvHudBar({
               type="button"
               onClick={onToggleDisplayMode}
               aria-pressed={displayMode === 'grid'}
-              aria-label="Show grouped plants in a 2 by 2 grid"
-              title="Show grouped plants in a 2×2 grid"
+              aria-label="Show only chart grids"
+              title="Show only chart grids (hide individual plant slides)"
               className={`inline-flex min-h-[30px] items-center gap-1.5 rounded-lg border px-2 text-[11px] font-mono font-semibold transition-colors cursor-pointer focus-visible:outline-2 focus-visible:outline-ring touch-manipulation ${
                 displayMode === 'grid'
                   ? 'border-primary bg-primary text-primary-foreground'
@@ -352,7 +352,7 @@ export function TvHudBar({
               }`}
             >
               <LayoutGrid size={13} aria-hidden="true" />
-              <span>2×2</span>
+              <span>Grids</span>
             </button>
             <div className="h-5 w-px bg-border/70 mx-0.5" aria-hidden="true" />
           </>
