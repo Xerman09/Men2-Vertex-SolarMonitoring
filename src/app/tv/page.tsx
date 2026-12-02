@@ -47,7 +47,7 @@ const WEEKLY_SERIES_TTL_MS = 5 * 60_000;
 const HUD_IDLE_HIDE_MS = 3_000;
 const PIXEL_SHIFT_INTERVAL_MS = 10 * 60_000;
 const TV_GROUPS_STORAGE_KEY = 'dsm_tv_group_ids';
-const TV_VIEW_STORAGE_KEY = 'dsm_tv_view_mode';
+const TV_VIEW_STORAGE_KEY = 'dsm_tv_view_mode_v2';
 
 type TvDisplayMode = 'slides' | 'grid';
 
@@ -82,7 +82,9 @@ export default function TvSlideshowPage() {
   const [groupsInitialized, setGroupsInitialized] = useState<boolean>(false);
   const [groupsSynced, setGroupsSynced] = useState<boolean>(false);
   const [selectedGroupIds, setSelectedGroupIds] = useState<string[]>([]);
-  const [displayMode, setDisplayMode] = useState<TvDisplayMode>('slides');
+  // Grids is the default TV view; an explicit ?view=slides or a saved Slides
+  // choice opts out.
+  const [displayMode, setDisplayMode] = useState<TvDisplayMode>('grid');
   const hudHoldRef = useRef<boolean>(false);
 
   const [weeklyByScope, setWeeklyByScope] = useState<Record<string, WeeklyCacheEntry>>({});
@@ -674,15 +676,6 @@ export default function TvSlideshowPage() {
     }
   }, []);
 
-  // Fall back to the normal slide deck when the last group disappears while the
-  // grid filter is active, so the kiosk never gets stuck on an empty view.
-  useEffect(() => {
-    if (displayMode !== 'grid' || !groupsInitialized || !groupsSynced) return;
-    if (visibleGroups.length > 0) return;
-    setDisplayMode('slides');
-    updateUrlView('slides');
-  }, [displayMode, groupsInitialized, groupsSynced, visibleGroups.length, updateUrlView]);
-
   // Drop selections whose group was deleted (or is no longer visible to this
   // session) so the slideshow never silently keeps a dead filter.
   useEffect(() => {
@@ -1085,9 +1078,7 @@ export default function TvSlideshowPage() {
         onToggleGroup={handleToggleGroup}
         onClearGroups={handleClearGroups}
         onGroupMenuOpenChange={handleGroupMenuOpenChange}
-        onToggleDisplayMode={
-          visibleGroups.length > 0 || displayMode === 'grid' ? handleToggleDisplayMode : undefined
-        }
+        onToggleDisplayMode={handleToggleDisplayMode}
         onPrev={goPrev}
         onNext={goNext}
         onSelectSlide={selectSlide}

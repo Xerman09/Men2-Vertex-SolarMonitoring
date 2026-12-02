@@ -164,8 +164,7 @@ export function TvHudBar({
   const showAccountFilter = scopeAccountOptions.length > 1 && Boolean(onSelectAccount);
   const showStationFilter = scopeStationOptions.length > 1 && Boolean(onSelectStation);
   const showGroupFilter = scopeGroupOptions.length > 0 && Boolean(onToggleGroup);
-  const showDisplayModeToggle =
-    Boolean(onToggleDisplayMode) && (scopeGroupOptions.length > 0 || displayMode === 'grid');
+  const showDisplayModeToggle = Boolean(onToggleDisplayMode);
 
   const groupLabel =
     displayMode === 'grid' && selectedGroupIds.length === 0
