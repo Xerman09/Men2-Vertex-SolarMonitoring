@@ -2,6 +2,8 @@ import { describe, it, expect } from 'vitest';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import {
+  TV_GRID_PAGE_SIZE,
+  buildTvGridSlides,
   buildTvSlides,
   computeTvWeeklyProfitSummary,
   filterTvAuthorizedAccounts,
@@ -295,9 +297,7 @@ describe('TV Slideshow Mode View Model, Isolation & UI', () => {
   it('renders separated station slide, scope controls, PHP currency, and adaptive HUD', () => {
     const { accounts, nodes } = makeMultiTenantFixture();
     const slides = buildTvSlides(accounts.slice(0, 2), nodes);
-    const stationSlide = slides.find(
-      (s) => s.kind === 'station' && s.scope.stationId === 'st-101'
-    );
+    const stationSlide = slides.find((s) => s.kind === 'station' && s.scope.stationId === 'st-101');
     expect(stationSlide).toBeDefined();
 
     const slideHtml = renderToStaticMarkup(
@@ -581,6 +581,182 @@ describe('TV Slideshow Mode View Model, Isolation & UI', () => {
       })
     );
     expect(allPlantsHudHtml).toContain('All Plants');
+  });
+
+  it('builds a paginated 2x2 grouped-plant wall that excludes ungrouped plants', () => {
+    const makePlant = (id: string, name: string, index: number) => ({
+      stationId: id,
+      stationName: name,
+      installedCapacityKw: 50,
+      liveSolarPowerKw: 10 + index,
+      dailyYieldKwh: 40 + index,
+      consumptionPowerKw: 30 + index,
+      gridPowerKw: index % 2 === 0 ? 2.5 : -1.5,
+      batterySoc: 60 + index,
+      devices: [
+        {
+          deviceSn: `INV-${id}`,
+          deviceType: 'INVERTER' as const,
+          name: `Inverter ${id}`,
+          model: 'SUN-50K',
+          ratedKw: 50,
+          status: index === 2 ? ('FAULT' as const) : ('ONLINE' as const),
+        },
+      ],
+    });
+
+    const accounts: AccountSummary[] = [
+      {
+        id: 'acc-alpha',
+        name: 'Alpha Solar',
+        isLive: true,
+        stationCount: 7,
+        deviceCount: 7,
+        inverterCount: 7,
+        loggerCount: 0,
+        liveSolarPowerKw: 100,
+        dailyYieldKwh: 400,
+        capacityKw: 350,
+        status: 'ONLINE',
+        lastPingMs: 10,
+        plants: Array.from({ length: 7 }, (_, index) =>
+          makePlant(`alpha-${index + 1}`, `Alpha Plant ${index + 1}`, index)
+        ),
+      },
+      {
+        id: 'acc-beta',
+        name: 'Beta Solar',
+        isLive: true,
+        stationCount: 1,
+        deviceCount: 1,
+        inverterCount: 1,
+        loggerCount: 0,
+        liveSolarPowerKw: 20,
+        dailyYieldKwh: 60,
+        capacityKw: 50,
+        status: 'ONLINE',
+        lastPingMs: 12,
+        plants: [makePlant('beta-1', 'Beta Plant', 1)],
+      },
+    ];
+
+    const groupNorth: PlantGroup = {
+      id: 'pg_00000000-0000-4000-8000-000000000011',
+      name: 'North Group',
+      plants: [0, 1, 2, 3].map((index) => ({
+        accountId: 'acc-alpha',
+        stationId: `alpha-${index + 1}`,
+      })),
+      createdAt: '2026-12-01T00:00:00.000Z',
+      updatedAt: '2026-12-01T00:00:00.000Z',
+    };
+    const groupSouth: PlantGroup = {
+      id: 'pg_00000000-0000-4000-8000-000000000012',
+      name: 'South Group',
+      plants: [{ accountId: 'acc-beta', stationId: 'beta-1' }],
+      createdAt: '2026-12-01T00:00:00.000Z',
+      updatedAt: '2026-12-01T00:00:00.000Z',
+    };
+
+    // No selection: union of all groups, excluding alpha-5..7 (ungrouped).
+    const allGrouped = buildTvGridSlides([groupNorth, groupSouth], [], accounts);
+    expect(allGrouped).toHaveLength(2);
+    expect(allGrouped.map((slide) => slide.plants.length)).toEqual([TV_GRID_PAGE_SIZE, 1]);
+    expect(allGrouped[0].totalPlants).toBe(5);
+    expect(allGrouped[0].plants.map((plant) => plant.plant.stationId)).toEqual([
+      'alpha-1',
+      'alpha-2',
+      'alpha-3',
+      'alpha-4',
+    ]);
+    expect(allGrouped[1].plants.map((plant) => plant.plant.stationId)).toEqual(['beta-1']);
+    expect(
+      allGrouped.some((slide) => slide.plants.some((p) => p.plant.stationId === 'alpha-5'))
+    ).toBe(false);
+    expect(allGrouped[0].title).toBe('All Grouped Plants · 2×2');
+    expect(allGrouped[1].title).toBe('All Grouped Plants · 2×2');
+    expect(allGrouped[0].pageIndex).toBe(0);
+    expect(allGrouped[1].pageIndex).toBe(1);
+    expect(allGrouped[1].pageCount).toBe(2);
+
+    // Only the selected group's plants are shown.
+    const northOnly = buildTvGridSlides([groupNorth, groupSouth], [groupNorth.id], accounts);
+    expect(northOnly).toHaveLength(1);
+    expect(northOnly[0].totalPlants).toBe(4);
+    expect(northOnly[0].title).toBe('North Group · 2×2');
+    expect(northOnly[0].liveSolarKw).toBeCloseTo(10 + 11 + 12 + 13, 1);
+    expect(northOnly[0].faultCount).toBe(1);
+    expect(northOnly[0].offlineCount).toBe(0);
+
+    // No groups -> no wall, and empty groups -> no wall.
+    expect(buildTvGridSlides([], [], accounts)).toEqual([]);
+    expect(
+      buildTvGridSlides(
+        [{ ...groupNorth, plants: [] }],
+        ['pg_00000000-0000-4000-8000-000000000011'],
+        accounts
+      )
+    ).toEqual([]);
+
+    // Static structure: reserved 2x2 cells, 4th cell is an empty placeholder.
+    const wallHtml = renderToStaticMarkup(
+      React.createElement(TvSlideDeck, {
+        slide: allGrouped[0],
+        slideIndex: 0,
+        totalSlides: allGrouped.length,
+        direction: 'forward',
+        tariffRatePhp: 13.9,
+        tariffLabel: 'DECORP',
+        weeklySeries: null,
+      })
+    );
+    expect(wallHtml).toContain('grid-cols-2');
+    expect(wallHtml).toContain('grid-rows-2');
+    expect(wallHtml).toContain('GROUPED PLANTS · 2 × 2 WALL');
+    expect(wallHtml).toContain('Alpha Plant 1');
+    expect(wallHtml).toContain('Alpha Plant 4');
+    expect(wallHtml).not.toContain('Alpha Plant 5');
+    expect(wallHtml).toContain('Today Savings');
+    expect(wallHtml).not.toContain('NaN');
+
+    const wallTicker = getSlideTickerCommentary(northOnly[0], 13.9, null, null);
+    expect(wallTicker.headline).toContain('North Group');
+    expect(wallTicker.headline).toContain('4 of 4 plants');
+    expect(wallTicker.severity).toBe('critical');
+
+    const toggleHtml = renderToStaticMarkup(
+      React.createElement(TvHudBar, {
+        slides: allGrouped,
+        activeIndex: 0,
+        paused: false,
+        intervalSec: DEFAULT_TV_INTERVAL_SEC,
+        progressRatio: 0.5,
+        hudVisible: true,
+        isFullscreen: false,
+        isStale: false,
+        manilaClock: '14:25 PHT',
+        headline: wallTicker.headline,
+        severity: wallTicker.severity,
+        scopeGroupOptions: [
+          { id: groupNorth.id, name: groupNorth.name },
+          { id: groupSouth.id, name: groupSouth.name },
+        ],
+        selectedGroupIds: [],
+        displayMode: 'grid',
+        onToggleGroup: () => {},
+        onClearGroups: () => {},
+        onToggleDisplayMode: () => {},
+        onPrev: () => {},
+        onNext: () => {},
+        onSelectSlide: () => {},
+        onTogglePause: () => {},
+        onChangeInterval: () => {},
+        onToggleFullscreen: () => {},
+      })
+    );
+    expect(toggleHtml).toContain('aria-pressed="true"');
+    expect(toggleHtml).toContain('Show grouped plants in a 2 by 2 grid');
+    expect(toggleHtml).toContain('All Groups');
   });
 
   it('excludes internal zero-plant admin login rows while keeping real admin-owned solar accounts', () => {

@@ -7,6 +7,7 @@ import {
   WifiOff,
   Building2,
   Layers,
+  LayoutGrid,
   Leaf,
   Activity,
 } from 'lucide-react';
@@ -20,6 +21,7 @@ import {
 import { getManilaToday } from '@/lib/manila-time';
 import type { DailyAnalyticsPoint } from '@/lib/analytics-data';
 import { computeTvWeeklyProfitSummary, getTvScopeKey, type TvSlide } from '../types';
+import { TvGridSlideBody } from './TvGridSlideBody';
 
 interface WeeklyScopeCacheEntry {
   series: DailyAnalyticsPoint[] | null;
@@ -38,6 +40,12 @@ interface TvSlideDeckProps {
   weeklyLoading?: boolean;
   weeklySeriesByScope?: Record<string, WeeklyScopeCacheEntry>;
   weeklyLoadingKeys?: Record<string, boolean>;
+  /**
+   * Hide redundant header meta (status block and fault/offline badges) while
+   * the floating HUD dock is visible; the dock occupies the same corner on
+   * short TV viewports and would cover them.
+   */
+  showHeaderMeta?: boolean;
 }
 
 function formatPhp(amount: number): string {
@@ -64,6 +72,8 @@ function getSlideEyebrow(slide: TvSlide): string {
       return `STATION · ${slide.accountName}`;
     case 'financial':
       return '7-DAY HARVEST & FINANCIAL YIELD';
+    case 'grid':
+      return 'GROUPED PLANTS · 2 × 2 WALL';
     case 'triage':
       return 'ASSET HEALTH TRIAGE';
   }
@@ -111,6 +121,8 @@ function HeaderIcon({ slide }: { slide: TvSlide }) {
       return <Layers size={22} className="text-primary" aria-hidden="true" />;
     case 'financial':
       return <Leaf size={22} className="text-emerald-400" aria-hidden="true" />;
+    case 'grid':
+      return <LayoutGrid size={22} className="text-primary" aria-hidden="true" />;
     case 'triage':
       return <AlertTriangle size={22} className="text-rose-400" aria-hidden="true" />;
     default:
@@ -230,6 +242,7 @@ export function TvSlideDeck({
   weeklyLoading = false,
   weeklySeriesByScope = {},
   weeklyLoadingKeys = {},
+  showHeaderMeta = true,
 }: TvSlideDeckProps) {
   const chapterLabel = `${String(slideIndex + 1).padStart(2, '0')} / ${String(
     Math.max(1, totalSlides)
@@ -261,7 +274,13 @@ export function TvSlideDeck({
               {chapterLabel} · {eyebrow}
             </div>
             <div className="flex items-center gap-2.5 min-w-0 mt-0.5">
-              <h1 className="text-[clamp(1.45rem,1rem+1.55vw,2.65rem)] text-balance leading-tight font-bold tracking-tight text-foreground truncate">
+              <h1
+                className={`text-[clamp(1.45rem,1rem+1.55vw,2.65rem)] leading-tight font-bold tracking-tight text-foreground truncate ${
+                  slide.kind === 'grid' && !showHeaderMeta
+                    ? 'max-w-[calc(100vw_-_var(--tv-hud-dock-width,46rem)_-_9rem)]'
+                    : ''
+                }`}
+              >
                 <HoverInfo
                   title={slide.title}
                   side="bottom"
@@ -281,42 +300,74 @@ export function TvSlideDeck({
                 </HoverInfo>
               </h1>
 
-              {((slide.kind === 'overview' || slide.kind === 'curve') &&
-                slide.faultCount > 0) && (
-                <Badge variant="destructive" className="font-mono text-xs shrink-0">
-                  {slide.faultCount} Fault
-                </Badge>
-              )}
-              {((slide.kind === 'overview' || slide.kind === 'curve') &&
-                slide.offlineCount > 0) && (
-                <Badge variant="warning" className="font-mono text-xs shrink-0">
-                  {slide.offlineCount} Offline
-                </Badge>
-              )}
-              {(slide.kind === 'account' || slide.kind === 'account-stations') &&
-                slide.account.faultCount > 0 && (
-                  <Badge variant="destructive" className="font-mono text-xs shrink-0">
-                    {slide.account.faultCount} Fault
-                  </Badge>
-                )}
-              {slide.kind === 'station' && slide.plant.status === 'FAULT' && (
-                <Badge variant="destructive" className="font-mono text-xs shrink-0">
-                  Fault
-                </Badge>
-              )}
-              {slide.kind === 'station' && slide.plant.status === 'OFFLINE' && (
-                <Badge variant="warning" className="font-mono text-xs shrink-0">
-                  Offline
-                </Badge>
+              {showHeaderMeta && (
+                <>
+                  {((slide.kind === 'overview' ||
+                    slide.kind === 'curve' ||
+                    slide.kind === 'grid') &&
+                    slide.faultCount > 0) && (
+                    <Badge
+                      data-tv-header-badge
+                      variant="destructive"
+                      className="font-mono text-xs shrink-0"
+                    >
+                      {slide.faultCount} Fault
+                    </Badge>
+                  )}
+                  {((slide.kind === 'overview' ||
+                    slide.kind === 'curve' ||
+                    slide.kind === 'grid') &&
+                    slide.offlineCount > 0) && (
+                    <Badge
+                      data-tv-header-badge
+                      variant="warning"
+                      className="font-mono text-xs shrink-0"
+                    >
+                      {slide.offlineCount} Offline
+                    </Badge>
+                  )}
+                  {(slide.kind === 'account' || slide.kind === 'account-stations') &&
+                    slide.account.faultCount > 0 && (
+                      <Badge
+                        data-tv-header-badge
+                        variant="destructive"
+                        className="font-mono text-xs shrink-0"
+                      >
+                        {slide.account.faultCount} Fault
+                      </Badge>
+                    )}
+                  {slide.kind === 'station' && slide.plant.status === 'FAULT' && (
+                    <Badge
+                      data-tv-header-badge
+                      variant="destructive"
+                      className="font-mono text-xs shrink-0"
+                    >
+                      Fault
+                    </Badge>
+                  )}
+                  {slide.kind === 'station' && slide.plant.status === 'OFFLINE' && (
+                    <Badge
+                      data-tv-header-badge
+                      variant="warning"
+                      className="font-mono text-xs shrink-0"
+                    >
+                      Offline
+                    </Badge>
+                  )}
+                </>
               )}
             </div>
           </div>
         </div>
 
-        <div className="hidden sm:flex flex-col items-end shrink-0 text-right">
-          <span className="font-mono text-xs sm:text-sm font-semibold uppercase tracking-[0.26em] text-muted-foreground">
-            VOSOLAR
-          </span>
+        {showHeaderMeta && (
+          <div
+            data-tv-header-status
+            className="hidden sm:flex flex-col items-end shrink-0 text-right"
+          >
+            <span className="font-mono text-xs sm:text-sm font-semibold uppercase tracking-[0.26em] text-muted-foreground">
+              VOSOLAR
+            </span>
           <span className="mt-1 font-mono text-sm sm:text-base font-bold text-foreground tabular-nums">
             {slide.kind === 'overview' || slide.kind === 'curve'
               ? `${slide.onlineInverters}/${slide.totalInverters} Online · ${slide.capacityKw.toFixed(0)} kWp`
@@ -326,13 +377,21 @@ export function TvSlideDeck({
                   ? `${slide.plant.inverters.length} Inverters · ${slide.plant.capacityKw.toFixed(0)} kWp`
                   : slide.kind === 'financial'
                     ? `${slide.scopeLabel} · PHP ${tariffRatePhp.toFixed(2)}/kWh`
-                    : `${slide.totalFaults} Fault · ${slide.totalOffline} Offline`}
-          </span>
-        </div>
+                    : slide.kind === 'grid'
+                      ? `${slide.plants.length} of ${slide.totalPlants} Plants · ${slide.capacityKw.toFixed(0)} kWp`
+                      : `${slide.totalFaults} Fault · ${slide.totalOffline} Offline`}
+            </span>
+          </div>
+        )}
       </header>
 
       {/* Main Slide Body Stage (non-scrolling executive 16:9 canvas) */}
       <div className="flex flex-1 min-h-0 flex-col px-[clamp(1.5rem,3.5vw,3.5rem)] py-[clamp(1rem,2.4vh,2rem)]">
+        {/* 0. GROUPED PLANTS 2x2 WALL */}
+        {slide.kind === 'grid' && (
+          <TvGridSlideBody slide={slide} tariffRatePhp={tariffRatePhp} />
+        )}
+
         {/* 1. MASTER A: FLEET OVERVIEW (Left Hero Metric + Right Portfolio Table) */}
         {slide.kind === 'overview' && (
           <div className="grid flex-1 min-h-0 grid-cols-1 lg:grid-cols-12 gap-6 xl:gap-8 items-stretch">

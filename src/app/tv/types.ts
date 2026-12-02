@@ -9,6 +9,12 @@ import type { DailyAnalyticsPoint } from '@/lib/analytics-data';
 import type { TvBriefResult, TvBriefSeverity } from '@/lib/gemini-tv-brief';
 import type { AuthUser } from '@/lib/role-context';
 import { PHILIPPINES_GRID_EMISSION_FACTOR_KG_PER_KWH } from '@/lib/tariff-rates';
+import {
+  filterAccountsByPlantGroupKeys,
+  getPlantGroupSelectionLabel,
+  resolveSelectedPlantGroupKeys,
+  type PlantGroup,
+} from '@/lib/plant-groups';
 import type { AccountSummary, DeviceInfo, FleetMatrixNode } from '@/lib/types';
 
 export interface TvOverviewSlide {
@@ -108,6 +114,28 @@ export interface TvFinancialSlide {
   account?: FleetAccountNode;
 }
 
+export interface TvGridSlide {
+  id: string;
+  kind: 'grid';
+  title: string;
+  scope: HistoryScope;
+  groupLabel: string;
+  pageIndex: number;
+  pageCount: number;
+  plants: FleetPlantNode[];
+  totalPlants: number;
+  liveSolarKw: number;
+  capacityKw: number;
+  dailyYieldKwh: number;
+  demandKw: number;
+  gridNetKw: number;
+  avgBatterySoc: number | null;
+  faultCount: number;
+  offlineCount: number;
+  onlineInverters: number;
+  totalInverters: number;
+}
+
 export type TvSlide =
   | TvOverviewSlide
   | TvCurveSlide
@@ -115,7 +143,8 @@ export type TvSlide =
   | TvAccountStationsSlide
   | TvStationSlide
   | TvTriageSlide
-  | TvFinancialSlide;
+  | TvFinancialSlide
+  | TvGridSlide;
 
 export interface TvAuthFilterOptions {
   isAdmin: boolean;
@@ -511,6 +540,107 @@ export function buildTvSlides(
   return slides;
 }
 
+export const TV_GRID_PAGE_SIZE = 4;
+
+function sumPlantField(
+  plants: FleetPlantNode[],
+  selector: (plant: FleetPlantNode) => number | undefined
+): number {
+  return Number(
+    plants
+      .reduce((sum, plant) => sum + (selector(plant) ?? 0), 0)
+      .toFixed(1)
+  );
+}
+
+/**
+ * Builds the 2x2 grouped-plant wall deck. Only plants that belong to the
+ * selected groups are included; when no group is selected, the union of all
+ * supplied groups is used so ungrouped plants never appear in grid mode.
+ * Pages hold up to four plants and reuse the normal slideshow timer/HUD.
+ */
+export function buildTvGridSlides(
+  groups: PlantGroup[],
+  selectedGroupIds: string[],
+  authorizedAccounts: AccountSummary[],
+  nodes: FleetMatrixNode[] = []
+): TvGridSlide[] {
+  if (!Array.isArray(groups) || groups.length === 0) return [];
+
+  const groupIds =
+    selectedGroupIds.length > 0 ? selectedGroupIds : groups.map((group) => group.id);
+  const keys = resolveSelectedPlantGroupKeys(groups, groupIds);
+  if (!keys || keys.size === 0) return [];
+
+  const scopedAccounts = filterAccountsByPlantGroupKeys(authorizedAccounts, keys);
+  const tree = buildFleetAccountTree(scopedAccounts, nodes);
+  const plants = tree
+    .flatMap((account) => account.plants)
+    .sort(
+      (a, b) =>
+        a.accountName.localeCompare(b.accountName) ||
+        a.plant.stationName.localeCompare(b.plant.stationName) ||
+        a.plantKey.localeCompare(b.plantKey)
+    );
+  if (plants.length === 0) return [];
+
+  const groupLabel =
+    selectedGroupIds.length > 0
+      ? getPlantGroupSelectionLabel(groups, selectedGroupIds)
+      : 'All Grouped Plants';
+
+  const pages: TvGridSlide[] = [];
+  for (let index = 0; index < plants.length; index += TV_GRID_PAGE_SIZE) {
+    const pagePlants = plants.slice(index, index + TV_GRID_PAGE_SIZE);
+    const faultCount = pagePlants.reduce(
+      (sum, plant) => sum + plant.inverters.filter((inv) => inv.status === 'FAULT').length,
+      0
+    );
+    const offlineCount = pagePlants.reduce(
+      (sum, plant) => sum + plant.inverters.filter((inv) => inv.status === 'OFFLINE').length,
+      0
+    );
+    const totalInverters = pagePlants.reduce(
+      (sum, plant) => sum + plant.inverters.length,
+      0
+    );
+    const socValues = pagePlants
+      .map((plant) => plant.batterySoc)
+      .filter((soc): soc is number => typeof soc === 'number' && soc > 0);
+
+    const pageIndex = index / TV_GRID_PAGE_SIZE;
+    const pageCount = Math.ceil(plants.length / TV_GRID_PAGE_SIZE);
+    pages.push({
+      id: `grid-page-${pageIndex + 1}`,
+      kind: 'grid',
+      // Page position is already shown in the chapter eyebrow and the footer
+      // counter; keeping the suffix short leaves room for long group names.
+      title: `${groupLabel} · 2×2`,
+      scope: {},
+      groupLabel,
+      pageIndex,
+      pageCount,
+      plants: pagePlants,
+      totalPlants: plants.length,
+      liveSolarKw: sumPlantField(pagePlants, (plant) => plant.livePowerKw),
+      capacityKw: sumPlantField(pagePlants, (plant) => plant.capacityKw),
+      dailyYieldKwh: sumPlantField(pagePlants, (plant) => plant.dailyYieldKwh),
+      demandKw: sumPlantField(pagePlants, (plant) => plant.demandKw),
+      gridNetKw: sumPlantField(pagePlants, (plant) => plant.gridPowerKw),
+      avgBatterySoc:
+        socValues.length > 0
+          ? Math.round(socValues.reduce((sum, soc) => sum + soc, 0) / socValues.length)
+          : null,
+      faultCount,
+      offlineCount,
+      onlineInverters: Math.max(0, totalInverters - faultCount - offlineCount),
+      totalInverters,
+    });
+  }
+
+  return pages;
+}
+
 export interface TvWeeklyProfitSummary {
   weekSolarKwh: number;
   weekDemandKwh: number;
@@ -751,6 +881,22 @@ export function getSlideTickerCommentary(
       return {
         headline: `${slide.title}: ${slide.dailyYieldKwh.toFixed(0)} kWh today (${formatSavings(slide.dailyYieldKwh)} at PHP ${tariffRatePhp.toFixed(2)}/kWh)`,
         severity: 'normal',
+      };
+    }
+
+    case 'grid': {
+      const issueNote =
+        slide.faultCount > 0
+          ? `${slide.faultCount} fault · `
+          : slide.offlineCount > 0
+            ? `${slide.offlineCount} offline · `
+            : '';
+      const pageNote =
+        slide.pageCount > 1 ? `Page ${slide.pageIndex + 1}/${slide.pageCount} · ` : '';
+      return {
+        headline: `${slide.groupLabel}: ${pageNote}${issueNote}${slide.liveSolarKw.toFixed(1)} kW live · ${slide.dailyYieldKwh.toFixed(0)} kWh today · ${slide.plants.length} of ${slide.totalPlants} plants`,
+        severity:
+          slide.faultCount > 0 ? 'critical' : slide.offlineCount > 0 ? 'warning' : 'normal',
       };
     }
 

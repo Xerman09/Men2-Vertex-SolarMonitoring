@@ -31,6 +31,7 @@ import {
 } from './components/TvHudBar';
 import { TvSlideDeck } from './components/TvSlideDeck';
 import {
+  buildTvGridSlides,
   buildTvSlides,
   filterTvAuthorizedAccounts,
   getSlideTickerCommentary,
@@ -44,6 +45,9 @@ const WEEKLY_SERIES_TTL_MS = 5 * 60_000;
 const HUD_IDLE_HIDE_MS = 3_000;
 const PIXEL_SHIFT_INTERVAL_MS = 10 * 60_000;
 const TV_GROUPS_STORAGE_KEY = 'dsm_tv_group_ids';
+const TV_VIEW_STORAGE_KEY = 'dsm_tv_view_mode';
+
+type TvDisplayMode = 'slides' | 'grid';
 
 const SHIFT_OFFSETS: ReadonlyArray<{ x: number; y: number }> = [
   { x: 0, y: 0 },
@@ -76,6 +80,7 @@ export default function TvSlideshowPage() {
   const [groupsInitialized, setGroupsInitialized] = useState<boolean>(false);
   const [groupsSynced, setGroupsSynced] = useState<boolean>(false);
   const [selectedGroupIds, setSelectedGroupIds] = useState<string[]>([]);
+  const [displayMode, setDisplayMode] = useState<TvDisplayMode>('slides');
   const hudHoldRef = useRef<boolean>(false);
 
   const [weeklyByScope, setWeeklyByScope] = useState<Record<string, WeeklyCacheEntry>>({});
@@ -137,6 +142,26 @@ export default function TvSlideshowPage() {
         // Storage access unavailable
       }
     }
+
+    const viewParam = params.get('view');
+    if (viewParam === 'grid' || viewParam === 'slides') {
+      setDisplayMode(viewParam);
+      try {
+        localStorage.setItem(TV_VIEW_STORAGE_KEY, viewParam);
+      } catch {
+        // Storage access unavailable
+      }
+    } else {
+      try {
+        const storedView = localStorage.getItem(TV_VIEW_STORAGE_KEY);
+        if (storedView === 'grid' || storedView === 'slides') {
+          setDisplayMode(storedView);
+        }
+      } catch {
+        // Storage access unavailable
+      }
+    }
+
     setScopeHydrated(true);
   }, []);
 
@@ -197,21 +222,22 @@ export default function TvSlideshowPage() {
 
   const authorizedAccounts = useMemo(() => {
     const source =
-      aggregate?.accounts && aggregate.accounts.length > 0
-        ? aggregate.accounts
-        : contextAccounts;
+      aggregate?.accounts && aggregate.accounts.length > 0 ? aggregate.accounts : contextAccounts;
     return filterTvAuthorizedAccounts(source, { isAdmin, isConsumer, user });
   }, [aggregate, contextAccounts, isAdmin, isConsumer, user]);
 
   // Groups visible to this session, and the plant tree restricted to the
   // selected groups. Fleet/account rollups are built from this scoped tree so
   // every KPI reflects only the chosen plants.
-  const groupOptions: TvScopeGroupOption[] = useMemo(() => {
-    const availableGroups = isAdmin
-      ? plantGroups
-      : filterPlantGroupsForAccounts(plantGroups, authorizedAccounts);
-    return availableGroups.map((group) => ({ id: group.id, name: group.name }));
-  }, [plantGroups, isAdmin, authorizedAccounts]);
+  const visibleGroups = useMemo(
+    () => (isAdmin ? plantGroups : filterPlantGroupsForAccounts(plantGroups, authorizedAccounts)),
+    [isAdmin, plantGroups, authorizedAccounts]
+  );
+
+  const groupOptions: TvScopeGroupOption[] = useMemo(
+    () => visibleGroups.map((group) => ({ id: group.id, name: group.name })),
+    [visibleGroups]
+  );
 
   const groupScopeLabel = useMemo(
     () =>
@@ -260,16 +286,31 @@ export default function TvSlideshowPage() {
     return list;
   }, [groupScopedAccounts, filterAccountId]);
 
+  const gridSlides = useMemo(
+    () =>
+      buildTvGridSlides(
+        visibleGroups,
+        selectedGroupIds,
+        authorizedAccounts,
+        aggregate?.nodes || []
+      ),
+    [visibleGroups, selectedGroupIds, authorizedAccounts, aggregate?.nodes]
+  );
+
   const slides = useMemo(
     () =>
-      buildTvSlides(groupScopedAccounts, aggregate?.nodes || [], {
-        isConsumer,
-        priorityStationId: brief?.priorityStationId,
-        filterAccountId: filterAccountId !== 'ALL' ? filterAccountId : null,
-        filterStationId: filterStationId !== 'ALL' ? filterStationId : null,
-        groupLabel: groupScopeLabel,
-      }),
+      displayMode === 'grid'
+        ? gridSlides
+        : buildTvSlides(groupScopedAccounts, aggregate?.nodes || [], {
+            isConsumer,
+            priorityStationId: brief?.priorityStationId,
+            filterAccountId: filterAccountId !== 'ALL' ? filterAccountId : null,
+            filterStationId: filterStationId !== 'ALL' ? filterStationId : null,
+            groupLabel: groupScopeLabel,
+          }),
     [
+      displayMode,
+      gridSlides,
       groupScopedAccounts,
       aggregate?.nodes,
       isConsumer,
@@ -298,10 +339,8 @@ export default function TvSlideshowPage() {
       : (isConsumer || selectedGroupIds.length > 0) && groupScopedAccounts.length === 1
         ? groupScopedAccounts[0].id
         : undefined;
-  const effectiveBriefStationId =
-    filterStationId !== 'ALL' ? filterStationId : undefined;
-  const briefSupportsGroupScope =
-    selectedGroupIds.length === 0 || groupScopedAccounts.length <= 1;
+  const effectiveBriefStationId = filterStationId !== 'ALL' ? filterStationId : undefined;
+  const briefSupportsGroupScope = selectedGroupIds.length === 0 || groupScopedAccounts.length <= 1;
 
   const briefScopeKey = `${filterAccountId}:${filterStationId}:${selectedGroupIds.join(',')}`;
   const briefScopeKeyRef = useRef<string>(briefScopeKey);
@@ -551,6 +590,23 @@ export default function TvSlideshowPage() {
     window.history.replaceState(null, '', nextUrl);
   }, []);
 
+  const updateUrlView = useCallback((mode: TvDisplayMode) => {
+    if (typeof window === 'undefined') return;
+    const params = new URLSearchParams(window.location.search);
+    if (mode === 'grid') {
+      params.set('view', 'grid');
+    } else {
+      params.delete('view');
+    }
+    const qs = params.toString();
+    window.history.replaceState(null, '', `${window.location.pathname}${qs ? `?${qs}` : ''}`);
+    try {
+      localStorage.setItem(TV_VIEW_STORAGE_KEY, mode);
+    } catch {
+      // Storage access unavailable
+    }
+  }, []);
+
   const updateUrlGroups = useCallback((nextGroupIds: string[]) => {
     if (typeof window === 'undefined') return;
     const params = new URLSearchParams(window.location.search);
@@ -572,6 +628,15 @@ export default function TvSlideshowPage() {
       // Storage access unavailable
     }
   }, []);
+
+  // Fall back to the normal slide deck when the last group disappears while the
+  // grid wall is active, so the kiosk never gets stuck on an empty grid view.
+  useEffect(() => {
+    if (displayMode !== 'grid' || !groupsInitialized || !groupsSynced) return;
+    if (visibleGroups.length > 0) return;
+    setDisplayMode('slides');
+    updateUrlView('slides');
+  }, [displayMode, groupsInitialized, groupsSynced, visibleGroups.length, updateUrlView]);
 
   // Drop selections whose group was deleted (or is no longer visible to this
   // session) so the slideshow never silently keeps a dead filter.
@@ -659,6 +724,15 @@ export default function TvSlideshowPage() {
     updateUrlGroups([]);
   }, [updateUrlGroups]);
 
+  const handleToggleDisplayMode = useCallback(() => {
+    const nextMode: TvDisplayMode = displayMode === 'grid' ? 'slides' : 'grid';
+    setDisplayMode(nextMode);
+    setSlideDirection('forward');
+    setActiveIndex(0);
+    setElapsedMs(0);
+    updateUrlView(nextMode);
+  }, [displayMode, updateUrlView]);
+
   const handleGroupMenuOpenChange = useCallback(
     (open: boolean) => {
       hudHoldRef.current = open;
@@ -713,7 +787,8 @@ export default function TvSlideshowPage() {
             const nextSlide = slides[nextIdx];
             if (nextSlide.kind === 'financial') {
               ensureWeeklySeriesForScope(nextSlide.scope);
-            } else {
+            } else if (nextSlide.kind !== 'grid') {
+              // Grid pages render live KPIs only; no history request needed.
               void loadScopedHistory(nextSlide.scope, getManilaToday(), false);
             }
           }
@@ -779,10 +854,17 @@ export default function TvSlideshowPage() {
 
   const shift = SHIFT_OFFSETS[shiftIndex];
   const progressRatio = slides.length <= 1 ? 1 : elapsedMs / (intervalSec * 1000);
-  const awaitingGroupScope = selectedGroupIds.length > 0 && !groupsInitialized;
+  const awaitingGroupScope =
+    !groupsInitialized && (selectedGroupIds.length > 0 || displayMode === 'grid');
   const showInitialLoader = !scopeHydrated || awaitingGroupScope;
   const emptyStateHeading =
-    selectedGroupIds.length > 0 ? 'No Plants in Selected Groups' : 'No Authorized Stations';
+    displayMode === 'grid'
+      ? selectedGroupIds.length > 0
+        ? 'No Plants in Selected Groups'
+        : 'No Grouped Plants'
+      : selectedGroupIds.length > 0
+        ? 'No Plants in Selected Groups'
+        : 'No Authorized Stations';
 
   const ticker = useMemo(
     () =>
@@ -838,6 +920,7 @@ export default function TvSlideshowPage() {
             weeklyLoading={currentWeeklyLoading}
             weeklySeriesByScope={weeklyByScope}
             weeklyLoadingKeys={weeklyLoadingKeys}
+            showHeaderMeta={!hudVisible}
           />
         </section>
       )}
@@ -854,17 +937,21 @@ export default function TvSlideshowPage() {
         manilaClock={manilaClock}
         headline={ticker.headline}
         severity={ticker.severity}
-        scopeAccountOptions={scopeAccountOptions}
-        scopeStationOptions={scopeStationOptions}
+        scopeAccountOptions={displayMode === 'grid' ? [] : scopeAccountOptions}
+        scopeStationOptions={displayMode === 'grid' ? [] : scopeStationOptions}
         scopeGroupOptions={groupOptions}
         selectedAccountId={filterAccountId}
         selectedStationId={filterStationId}
         selectedGroupIds={selectedGroupIds}
+        displayMode={displayMode}
         onSelectAccount={handleSelectAccount}
         onSelectStation={handleSelectStation}
         onToggleGroup={handleToggleGroup}
         onClearGroups={handleClearGroups}
         onGroupMenuOpenChange={handleGroupMenuOpenChange}
+        onToggleDisplayMode={
+          visibleGroups.length > 0 || displayMode === 'grid' ? handleToggleDisplayMode : undefined
+        }
         onPrev={goPrev}
         onNext={goNext}
         onSelectSlide={selectSlide}

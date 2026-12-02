@@ -14,6 +14,7 @@ import {
   X,
   AlertTriangle,
   Layers,
+  LayoutGrid,
   Radio,
 } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
@@ -59,11 +60,13 @@ interface TvHudBarProps {
   selectedAccountId?: string;
   selectedStationId?: string;
   selectedGroupIds?: string[];
+  displayMode?: 'slides' | 'grid';
   onSelectAccount?: (accountId: string) => void;
   onSelectStation?: (stationId: string) => void;
   onToggleGroup?: (groupId: string) => void;
   onClearGroups?: () => void;
   onGroupMenuOpenChange?: (open: boolean) => void;
+  onToggleDisplayMode?: () => void;
   onPrev: () => void;
   onNext: () => void;
   onSelectSlide: (idx: number) => void;
@@ -138,11 +141,13 @@ export function TvHudBar({
   selectedAccountId = 'ALL',
   selectedStationId = 'ALL',
   selectedGroupIds = [],
+  displayMode = 'slides',
   onSelectAccount,
   onSelectStation,
   onToggleGroup,
   onClearGroups,
   onGroupMenuOpenChange,
+  onToggleDisplayMode,
   onPrev,
   onNext,
   onSelectSlide,
@@ -153,18 +158,46 @@ export function TvHudBar({
 }: TvHudBarProps) {
   const [groupMenuOpen, setGroupMenuOpen] = useState<boolean>(false);
   const groupMenuRef = useRef<HTMLDivElement | null>(null);
+  const dockRef = useRef<HTMLDivElement | null>(null);
 
   const showOverlay = hudVisible || groupMenuOpen;
   const showAccountFilter = scopeAccountOptions.length > 1 && Boolean(onSelectAccount);
   const showStationFilter = scopeStationOptions.length > 1 && Boolean(onSelectStation);
   const showGroupFilter = scopeGroupOptions.length > 0 && Boolean(onToggleGroup);
+  const showDisplayModeToggle =
+    Boolean(onToggleDisplayMode) && (scopeGroupOptions.length > 0 || displayMode === 'grid');
 
-  const groupLabel = getPlantGroupSelectionLabel(scopeGroupOptions, selectedGroupIds);
+  const groupLabel =
+    displayMode === 'grid' && selectedGroupIds.length === 0
+      ? 'All Groups'
+      : getPlantGroupSelectionLabel(scopeGroupOptions, selectedGroupIds);
 
   const closeGroupMenu = () => {
     setGroupMenuOpen(false);
     onGroupMenuOpenChange?.(false);
   };
+
+  // Share the dock's measured width so slide headers can keep their titles
+  // clear of the floating control stack at any TV resolution.
+  useEffect(() => {
+    const dock = dockRef.current;
+    if (!dock || typeof ResizeObserver === 'undefined') return;
+
+    const applyWidth = () => {
+      const width = Math.ceil(dock.getBoundingClientRect().width);
+      if (width > 0) {
+        document.documentElement.style.setProperty('--tv-hud-dock-width', `${width}px`);
+      }
+    };
+
+    applyWidth();
+    const observer = new ResizeObserver(applyWidth);
+    observer.observe(dock);
+    return () => {
+      observer.disconnect();
+      document.documentElement.style.removeProperty('--tv-hud-dock-width');
+    };
+  }, []);
 
   useEffect(() => {
     if (!groupMenuOpen) return;
@@ -214,6 +247,8 @@ export function TvHudBar({
     <>
       {/* Auto-hiding top-right TV control dock (always keyboard-reachable via focus-within) */}
       <div
+        ref={dockRef}
+        data-tv-hud-dock
         className={`tv-hud-fade fixed top-4 right-4 z-40 flex flex-wrap items-center justify-end gap-1.5 rounded-2xl border border-border/80 bg-card/90 px-2.5 py-1.5 shadow-xl backdrop-blur-md focus-within:opacity-100 focus-within:translate-y-0 max-w-[calc(100vw-2rem)] ${
           showOverlay
             ? 'opacity-100 translate-y-0'
@@ -298,6 +333,27 @@ export function TvHudBar({
                 </div>
               )}
             </div>
+            <div className="h-5 w-px bg-border/70 mx-0.5" aria-hidden="true" />
+          </>
+        )}
+
+        {showDisplayModeToggle && (
+          <>
+            <button
+              type="button"
+              onClick={onToggleDisplayMode}
+              aria-pressed={displayMode === 'grid'}
+              aria-label="Show grouped plants in a 2 by 2 grid"
+              title="Show grouped plants in a 2×2 grid"
+              className={`inline-flex min-h-[30px] items-center gap-1.5 rounded-lg border px-2 text-[11px] font-mono font-semibold transition-colors cursor-pointer focus-visible:outline-2 focus-visible:outline-ring touch-manipulation ${
+                displayMode === 'grid'
+                  ? 'border-primary bg-primary text-primary-foreground'
+                  : 'border-border/70 bg-background/80 text-muted-foreground hover:bg-muted hover:text-foreground'
+              }`}
+            >
+              <LayoutGrid size={13} aria-hidden="true" />
+              <span>2×2</span>
+            </button>
             <div className="h-5 w-px bg-border/70 mx-0.5" aria-hidden="true" />
           </>
         )}
