@@ -135,7 +135,7 @@ function HeaderIcon({ slide }: { slide: TvSlide }) {
   }
 }
 
-export function TvSlideDeck({
+function TvSlideDeckComponent({
   slide,
   slideIndex,
   totalSlides,
@@ -1028,3 +1028,10 @@ export function TvSlideDeck({
     </article>
   );
 }
+
+/**
+ * The progress clock re-renders the TV page four times per second. Memoizing
+ * the deck keeps the chart canvases from redrawing on every progress tick.
+ */
+export const TvSlideDeck = React.memo(TvSlideDeckComponent);
+TvSlideDeck.displayName = 'TvSlideDeck';

@@ -793,70 +793,110 @@ export default function TvSlideshowPage() {
     [bumpHud]
   );
 
+  const slidesRef = useRef<TvSlide[]>(slides);
+  const activeIndexRef = useRef<number>(activeIndex);
+  const elapsedRef = useRef<number>(0);
+  const preloadedIndexRef = useRef<number>(-1);
+
+  useEffect(() => {
+    slidesRef.current = slides;
+  }, [slides]);
+
+  // Any navigation or scope change starts a fresh slide timer. Keeping the
+  // elapsed clock in a ref prevents the interval effect from restarting (and
+  // the clock from resetting) on every render.
+  useEffect(() => {
+    activeIndexRef.current = activeIndex;
+    elapsedRef.current = 0;
+    preloadedIndexRef.current = -1;
+    setElapsedMs(0);
+  }, [activeIndex, slides.length, displayMode, selectedGroupIds, intervalSec, filterAccountId, filterStationId]);
+
+  const preloadSlide = useCallback(
+    (slide: TvSlide | undefined) => {
+      if (!slide) return;
+      if (slide.kind === 'chart-grid') {
+        if (slide.chartType === 'line') {
+          for (const scope of slide.plantScopes) {
+            void loadScopedHistory(scope, getManilaToday(), false);
+          }
+        } else {
+          ensureWeeklyForSlide(slide);
+        }
+        return;
+      }
+      if (slide.kind === 'financial' || slide.kind === 'account') {
+        ensureWeeklyForSlide(slide);
+        return;
+      }
+      void loadScopedHistory(slide.scope, getManilaToday(), false);
+    },
+    [ensureWeeklyForSlide]
+  );
+
   const goPrev = useCallback(() => {
     if (slides.length <= 1) return;
+    const next = (activeIndex - 1 + slides.length) % slides.length;
+    activeIndexRef.current = next;
     setSlideDirection('backward');
-    setActiveIndex((prev) => (prev - 1 + slides.length) % slides.length);
-    setElapsedMs(0);
-  }, [slides.length]);
+    setActiveIndex(next);
+  }, [slides.length, activeIndex]);
 
   const goNext = useCallback(() => {
     if (slides.length <= 1) return;
+    const next = (activeIndex + 1) % slides.length;
+    activeIndexRef.current = next;
     setSlideDirection('forward');
-    setActiveIndex((prev) => (prev + 1) % slides.length);
-    setElapsedMs(0);
-  }, [slides.length]);
+    setActiveIndex(next);
+  }, [slides.length, activeIndex]);
 
   const selectSlide = useCallback(
     (idx: number) => {
       if (idx < 0 || idx >= slides.length) return;
+      activeIndexRef.current = idx;
       setSlideDirection(idx >= activeIndex ? 'forward' : 'backward');
       setActiveIndex(idx);
-      setElapsedMs(0);
     },
     [slides.length, activeIndex]
   );
 
-  // Auto-advance timer & preload next slide's curve/7D series ~4s before transition
+  // Auto-advance timer. State updates happen only in the interval callback,
+  // never inside a state updater, so React can safely replay renders.
   useEffect(() => {
     if (paused || slides.length <= 1) return;
     const totalMs = intervalSec * 1000;
     const tickMs = 250;
-    let preloadedIndex = -1;
 
     const timer = setInterval(() => {
-      setElapsedMs((prev) => {
-        const nextElapsed = prev + tickMs;
-        if (totalMs - nextElapsed <= 4_000) {
-          const nextIdx = (activeIndex + 1) % slides.length;
-          if (preloadedIndex !== nextIdx && slides[nextIdx]) {
-            preloadedIndex = nextIdx;
-            const nextSlide = slides[nextIdx];
-            if (nextSlide.kind === 'chart-grid') {
-              ensureWeeklyForSlide(nextSlide);
-              if (nextSlide.chartType === 'line') {
-                for (const scope of nextSlide.plantScopes) {
-                  void loadScopedHistory(scope, getManilaToday(), false);
-                }
-              }
-            } else if (nextSlide.kind === 'financial' || nextSlide.kind === 'account') {
-              ensureWeeklyForSlide(nextSlide);
-            } else {
-              void loadScopedHistory(nextSlide.scope, getManilaToday(), false);
-            }
-          }
-        }
-        if (nextElapsed >= totalMs) {
-          setSlideDirection('forward');
-          setActiveIndex((cur) => (cur + 1) % slides.length);
-          return 0;
-        }
-        return nextElapsed;
-      });
+      elapsedRef.current += tickMs;
+      const currentSlides = slidesRef.current;
+      if (currentSlides.length <= 1) return;
+
+      const nextIndex = (activeIndexRef.current + 1) % currentSlides.length;
+      if (
+        totalMs - elapsedRef.current <= 4_000 &&
+        preloadedIndexRef.current !== nextIndex
+      ) {
+        preloadedIndexRef.current = nextIndex;
+        preloadSlide(currentSlides[nextIndex]);
+      }
+
+      if (elapsedRef.current >= totalMs) {
+        const nextActive = (activeIndexRef.current + 1) % currentSlides.length;
+        activeIndexRef.current = nextActive;
+        elapsedRef.current = 0;
+        preloadedIndexRef.current = -1;
+        setSlideDirection('forward');
+        setActiveIndex(nextActive);
+        setElapsedMs(0);
+        return;
+      }
+
+      setElapsedMs(Math.min(elapsedRef.current, totalMs));
     }, tickMs);
 
     return () => clearInterval(timer);
-  }, [paused, intervalSec, slides, activeIndex, ensureWeeklyForSlide]);
+  }, [paused, intervalSec, slides.length, preloadSlide]);
 
   // Announce slide change after initial load for screen readers
   useEffect(() => {
