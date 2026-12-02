@@ -350,7 +350,7 @@ export function TvSlideDeck({
                 {slide.capacityKw > 0 && (
                   <div className="mt-4 space-y-1.5">
                     <div className="flex justify-between font-mono text-xs text-muted-foreground tabular-nums">
-                      <span>Fleet Utilization</span>
+                      <span>Utilization</span>
                       <span className="font-semibold text-foreground">
                         {Math.min(100, Math.round((slide.liveSolarKw / slide.capacityKw) * 100))}% of{' '}
                         {slide.capacityKw.toFixed(0)} kWp

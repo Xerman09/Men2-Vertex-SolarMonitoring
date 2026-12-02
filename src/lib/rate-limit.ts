@@ -36,6 +36,8 @@ export const RATE_LIMIT_CONFIGS = {
   READ_AGGREGATE: { maxRequests: 60, windowMs: ONE_MINUTE_MS },
   READ_HEALTH: { maxRequests: 60, windowMs: ONE_MINUTE_MS },
   READ_TELEMETRY: { maxRequests: 60, windowMs: ONE_MINUTE_MS },
+  READ_PLANT_GROUPS: { maxRequests: 60, windowMs: ONE_MINUTE_MS },
+  PLANT_GROUP_MUTATION: { maxRequests: 30, windowMs: ONE_MINUTE_MS },
   TV_BRIEF: { maxRequests: 12, windowMs: ONE_MINUTE_MS },
   ANALYTICS_INSIGHTS: { maxRequests: 20, windowMs: ONE_MINUTE_MS },
 } as const;

@@ -3,6 +3,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
 import {
+  Check,
   ChevronLeft,
   ChevronRight,
   Pause,
@@ -12,10 +13,12 @@ import {
   EyeOff,
   X,
   AlertTriangle,
+  Layers,
   Radio,
 } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
 import type { TvBriefSeverity } from '@/lib/gemini-tv-brief';
+import { getPlantGroupSelectionLabel } from '@/lib/plant-groups';
 import type { TvSlide } from '../types';
 
 export const TV_INTERVAL_OPTIONS_SEC = [15, 30, 60] as const;
@@ -33,6 +36,11 @@ export interface TvScopeStationOption {
   accountId: string;
 }
 
+export interface TvScopeGroupOption {
+  id: string;
+  name: string;
+}
+
 interface TvHudBarProps {
   slides: TvSlide[];
   activeIndex: number;
@@ -47,10 +55,15 @@ interface TvHudBarProps {
   severity: TvBriefSeverity;
   scopeAccountOptions?: TvScopeAccountOption[];
   scopeStationOptions?: TvScopeStationOption[];
+  scopeGroupOptions?: TvScopeGroupOption[];
   selectedAccountId?: string;
   selectedStationId?: string;
+  selectedGroupIds?: string[];
   onSelectAccount?: (accountId: string) => void;
   onSelectStation?: (stationId: string) => void;
+  onToggleGroup?: (groupId: string) => void;
+  onClearGroups?: () => void;
+  onGroupMenuOpenChange?: (open: boolean) => void;
   onPrev: () => void;
   onNext: () => void;
   onSelectSlide: (idx: number) => void;
@@ -121,10 +134,15 @@ export function TvHudBar({
   severity,
   scopeAccountOptions = [],
   scopeStationOptions = [],
+  scopeGroupOptions = [],
   selectedAccountId = 'ALL',
   selectedStationId = 'ALL',
+  selectedGroupIds = [],
   onSelectAccount,
   onSelectStation,
+  onToggleGroup,
+  onClearGroups,
+  onGroupMenuOpenChange,
   onPrev,
   onNext,
   onSelectSlide,
@@ -133,9 +151,57 @@ export function TvHudBar({
   onToggleFullscreen,
   onHideHud,
 }: TvHudBarProps) {
-  const showOverlay = hudVisible;
+  const [groupMenuOpen, setGroupMenuOpen] = useState<boolean>(false);
+  const groupMenuRef = useRef<HTMLDivElement | null>(null);
+
+  const showOverlay = hudVisible || groupMenuOpen;
   const showAccountFilter = scopeAccountOptions.length > 1 && Boolean(onSelectAccount);
   const showStationFilter = scopeStationOptions.length > 1 && Boolean(onSelectStation);
+  const showGroupFilter = scopeGroupOptions.length > 0 && Boolean(onToggleGroup);
+
+  const groupLabel = getPlantGroupSelectionLabel(scopeGroupOptions, selectedGroupIds);
+
+  const closeGroupMenu = () => {
+    setGroupMenuOpen(false);
+    onGroupMenuOpenChange?.(false);
+  };
+
+  useEffect(() => {
+    if (!groupMenuOpen) return;
+
+    const handlePointerDown = (event: MouseEvent | TouchEvent) => {
+      const root = groupMenuRef.current;
+      if (!root) return;
+      const target = event.target;
+      if (target instanceof Node && !root.contains(target)) {
+        setGroupMenuOpen(false);
+        onGroupMenuOpenChange?.(false);
+      }
+    };
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        setGroupMenuOpen(false);
+        onGroupMenuOpenChange?.(false);
+      }
+    };
+
+    document.addEventListener('mousedown', handlePointerDown);
+    document.addEventListener('touchstart', handlePointerDown);
+    document.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', handlePointerDown);
+      document.removeEventListener('touchstart', handlePointerDown);
+      document.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [groupMenuOpen, onGroupMenuOpenChange]);
+
+  // If the available groups disappear while the picker is open (e.g. they were
+  // deleted elsewhere), release the HUD hold and collapse the menu.
+  useEffect(() => {
+    if (showGroupFilter || !groupMenuOpen) return;
+    setGroupMenuOpen(false);
+    onGroupMenuOpenChange?.(false);
+  }, [showGroupFilter, groupMenuOpen, onGroupMenuOpenChange]);
 
   const tickerAccent =
     severity === 'critical'
@@ -154,6 +220,88 @@ export function TvHudBar({
             : 'opacity-0 -translate-y-1.5 pointer-events-none focus-within:pointer-events-auto'
         }`}
       >
+        {showGroupFilter && (
+          <>
+            <div ref={groupMenuRef} className="relative flex items-center">
+              <button
+                type="button"
+                onClick={() => {
+                  if (groupMenuOpen) {
+                    closeGroupMenu();
+                  } else {
+                    setGroupMenuOpen(true);
+                    onGroupMenuOpenChange?.(true);
+                  }
+                }}
+                aria-haspopup="menu"
+                aria-expanded={groupMenuOpen}
+                aria-label="Filter TV by plant group"
+                className="inline-flex min-h-[30px] max-w-[180px] items-center gap-1.5 rounded-lg border border-border/70 bg-background/80 px-2 text-[11px] font-mono font-semibold text-foreground transition-colors hover:bg-muted cursor-pointer focus-visible:outline-2 focus-visible:outline-ring"
+              >
+                <Layers size={12} className="shrink-0 text-primary" aria-hidden="true" />
+                <span className="truncate">{groupLabel}</span>
+              </button>
+
+              {groupMenuOpen && (
+                <div
+                  role="menu"
+                  aria-label="Plant group scope"
+                  className="absolute right-0 top-full z-50 mt-2 max-h-[60vh] w-60 overflow-y-auto rounded-xl border border-border/80 bg-popover/95 p-1.5 shadow-2xl backdrop-blur-md animate-in fade-in-80"
+                >
+                  <button
+                    type="button"
+                    role="menuitemcheckbox"
+                    aria-checked={selectedGroupIds.length === 0}
+                    onClick={() => onClearGroups?.()}
+                    className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-xs text-foreground transition-colors hover:bg-muted cursor-pointer"
+                  >
+                    <span
+                      aria-hidden="true"
+                      className={`flex h-4 w-4 shrink-0 items-center justify-center rounded border ${
+                        selectedGroupIds.length === 0
+                          ? 'border-primary bg-primary text-primary-foreground'
+                          : 'border-border/70 bg-background'
+                      }`}
+                    >
+                      {selectedGroupIds.length === 0 && <Check size={11} />}
+                    </span>
+                    <span className="flex-1 font-semibold">All Plants</span>
+                  </button>
+
+                  <div className="my-1 border-t border-border/60" aria-hidden="true" />
+
+                  {scopeGroupOptions.map((group) => {
+                    const checked = selectedGroupIds.includes(group.id);
+                    return (
+                      <button
+                        key={group.id}
+                        type="button"
+                        role="menuitemcheckbox"
+                        aria-checked={checked}
+                        onClick={() => onToggleGroup?.(group.id)}
+                        className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-xs text-foreground transition-colors hover:bg-muted cursor-pointer"
+                      >
+                        <span
+                          aria-hidden="true"
+                          className={`flex h-4 w-4 shrink-0 items-center justify-center rounded border ${
+                            checked
+                              ? 'border-primary bg-primary text-primary-foreground'
+                              : 'border-border/70 bg-background'
+                          }`}
+                        >
+                          {checked && <Check size={11} />}
+                        </span>
+                        <span className="min-w-0 flex-1 truncate">{group.name}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+            <div className="h-5 w-px bg-border/70 mx-0.5" aria-hidden="true" />
+          </>
+        )}
+
         {(showAccountFilter || showStationFilter) && (
           <>
             <div className="flex items-center gap-1.5" role="group" aria-label="Scope filter">

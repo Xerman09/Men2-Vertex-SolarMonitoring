@@ -7,14 +7,26 @@ import { useRole } from '@/lib/role-context';
 import { useTariff } from '@/lib/tariff-context';
 import { getManilaNowParts, getManilaToday } from '@/lib/manila-time';
 import { loadScopedHistory, type HistoryScope } from '@/app/fleet/components/useScopedHistory';
+import { usePolling } from '@/lib/usePolling';
 import type { DailyAnalyticsPoint } from '@/lib/analytics-data';
 import type { TvBriefResult } from '@/lib/gemini-tv-brief';
 import type { AggregatedFleetSummary } from '@/lib/types';
+import {
+  filterAccountsByPlantGroupKeys,
+  filterPlantGroupsForAccounts,
+  getPlantGroupSelectionLabel,
+  parsePlantGroupIdsParam,
+  prunePlantGroupSelection,
+  resolveSelectedPlantGroupKeys,
+  serializePlantGroupIdsParam,
+  type PlantGroup,
+} from '@/lib/plant-groups';
 import {
   DEFAULT_TV_INTERVAL_SEC,
   TvHudBar,
   type TvIntervalSeconds,
   type TvScopeAccountOption,
+  type TvScopeGroupOption,
   type TvScopeStationOption,
 } from './components/TvHudBar';
 import { TvSlideDeck } from './components/TvSlideDeck';
@@ -27,9 +39,11 @@ import {
 
 const AGGREGATE_POLL_MS = 30_000;
 const BRIEF_POLL_MS = 5 * 60_000;
+const GROUPS_POLL_MS = 60_000;
 const WEEKLY_SERIES_TTL_MS = 5 * 60_000;
 const HUD_IDLE_HIDE_MS = 3_000;
 const PIXEL_SHIFT_INTERVAL_MS = 10 * 60_000;
+const TV_GROUPS_STORAGE_KEY = 'dsm_tv_group_ids';
 
 const SHIFT_OFFSETS: ReadonlyArray<{ x: number; y: number }> = [
   { x: 0, y: 0 },
@@ -56,6 +70,13 @@ export default function TvSlideshowPage() {
 
   const [filterAccountId, setFilterAccountId] = useState<string>('ALL');
   const [filterStationId, setFilterStationId] = useState<string>('ALL');
+  const [scopeHydrated, setScopeHydrated] = useState<boolean>(false);
+
+  const [plantGroups, setPlantGroups] = useState<PlantGroup[]>([]);
+  const [groupsInitialized, setGroupsInitialized] = useState<boolean>(false);
+  const [groupsSynced, setGroupsSynced] = useState<boolean>(false);
+  const [selectedGroupIds, setSelectedGroupIds] = useState<string[]>([]);
+  const hudHoldRef = useRef<boolean>(false);
 
   const [weeklyByScope, setWeeklyByScope] = useState<Record<string, WeeklyCacheEntry>>({});
   const [weeklyLoadingKeys, setWeeklyLoadingKeys] = useState<Record<string, boolean>>({});
@@ -85,7 +106,9 @@ export default function TvSlideshowPage() {
   const exportCreditPhp = activeTariff?.exportCredit ?? 0;
   const tariffLabel = activeTariff?.schedule?.shortName || 'Standard PHP';
 
-  // Read optional initial URL scope (?accountId=...&stationId=...) safely client-side
+  // Read optional initial URL scope (?groups=...&accountId=...&stationId=...) safely client-side.
+  // The group selection falls back to the kiosk's last stored selection when the
+  // URL carries no explicit groups parameter.
   useEffect(() => {
     if (typeof window === 'undefined') return;
     const params = new URLSearchParams(window.location.search);
@@ -93,6 +116,28 @@ export default function TvSlideshowPage() {
     const staParam = params.get('stationId')?.trim();
     if (accParam && accParam !== 'ALL') setFilterAccountId(accParam);
     if (staParam && staParam !== 'ALL') setFilterStationId(staParam);
+
+    const groupParam = params.get('groups');
+    if (groupParam) {
+      const parsedGroups = parsePlantGroupIdsParam(groupParam);
+      setSelectedGroupIds(parsedGroups);
+      try {
+        if (parsedGroups.length > 0) {
+          localStorage.setItem(TV_GROUPS_STORAGE_KEY, JSON.stringify(parsedGroups));
+        } else {
+          localStorage.removeItem(TV_GROUPS_STORAGE_KEY);
+        }
+      } catch {
+        // Storage access unavailable
+      }
+    } else {
+      try {
+        setSelectedGroupIds(parsePlantGroupIdsParam(localStorage.getItem(TV_GROUPS_STORAGE_KEY)));
+      } catch {
+        // Storage access unavailable
+      }
+    }
+    setScopeHydrated(true);
   }, []);
 
   // Fetch fleet aggregate every 30s, retaining last verified telemetry on transient errors
@@ -123,6 +168,33 @@ export default function TvSlideshowPage() {
     return () => clearInterval(timer);
   }, [fetchAggregate]);
 
+  // Load admin-managed plant groups and keep the kiosk in sync with edits.
+  const fetchPlantGroups = useCallback(async () => {
+    try {
+      const res = await fetch('/api/plant-groups');
+      if (!res.ok) return;
+      const json = (await res.json()) as { groups?: PlantGroup[] };
+      if (Array.isArray(json.groups)) {
+        setPlantGroups(json.groups);
+        setGroupsSynced(true);
+      }
+    } catch {
+      // Retain last verified group definitions
+    } finally {
+      setGroupsInitialized(true);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!isInitialized || !user) return;
+    void fetchPlantGroups();
+  }, [isInitialized, user, fetchPlantGroups]);
+
+  usePolling(fetchPlantGroups, {
+    intervalMs: GROUPS_POLL_MS,
+    enabled: isInitialized && Boolean(user),
+  });
+
   const authorizedAccounts = useMemo(() => {
     const source =
       aggregate?.accounts && aggregate.accounts.length > 0
@@ -131,21 +203,49 @@ export default function TvSlideshowPage() {
     return filterTvAuthorizedAccounts(source, { isAdmin, isConsumer, user });
   }, [aggregate, contextAccounts, isAdmin, isConsumer, user]);
 
+  // Groups visible to this session, and the plant tree restricted to the
+  // selected groups. Fleet/account rollups are built from this scoped tree so
+  // every KPI reflects only the chosen plants.
+  const groupOptions: TvScopeGroupOption[] = useMemo(() => {
+    const availableGroups = isAdmin
+      ? plantGroups
+      : filterPlantGroupsForAccounts(plantGroups, authorizedAccounts);
+    return availableGroups.map((group) => ({ id: group.id, name: group.name }));
+  }, [plantGroups, isAdmin, authorizedAccounts]);
+
+  const groupScopeLabel = useMemo(
+    () =>
+      selectedGroupIds.length > 0
+        ? getPlantGroupSelectionLabel(groupOptions, selectedGroupIds)
+        : null,
+    [groupOptions, selectedGroupIds]
+  );
+
+  const selectedGroupPlantKeys = useMemo(
+    () => resolveSelectedPlantGroupKeys(plantGroups, selectedGroupIds),
+    [plantGroups, selectedGroupIds]
+  );
+
+  const groupScopedAccounts = useMemo(
+    () => filterAccountsByPlantGroupKeys(authorizedAccounts, selectedGroupPlantKeys),
+    [authorizedAccounts, selectedGroupPlantKeys]
+  );
+
   // Dynamic Account & Station options for HUD scope filtering (respecting tenant isolation)
   const scopeAccountOptions: TvScopeAccountOption[] = useMemo(
     () =>
-      authorizedAccounts.map((acc) => ({
+      groupScopedAccounts.map((acc) => ({
         id: acc.id,
         name: acc.name || acc.id,
       })),
-    [authorizedAccounts]
+    [groupScopedAccounts]
   );
 
   const scopeStationOptions: TvScopeStationOption[] = useMemo(() => {
     const targetAccs =
       filterAccountId !== 'ALL'
-        ? authorizedAccounts.filter((a) => a.id === filterAccountId)
-        : authorizedAccounts;
+        ? groupScopedAccounts.filter((a) => a.id === filterAccountId)
+        : groupScopedAccounts;
 
     const list: TvScopeStationOption[] = [];
     for (const acc of targetAccs) {
@@ -158,23 +258,25 @@ export default function TvSlideshowPage() {
       }
     }
     return list;
-  }, [authorizedAccounts, filterAccountId]);
+  }, [groupScopedAccounts, filterAccountId]);
 
   const slides = useMemo(
     () =>
-      buildTvSlides(authorizedAccounts, aggregate?.nodes || [], {
+      buildTvSlides(groupScopedAccounts, aggregate?.nodes || [], {
         isConsumer,
         priorityStationId: brief?.priorityStationId,
         filterAccountId: filterAccountId !== 'ALL' ? filterAccountId : null,
         filterStationId: filterStationId !== 'ALL' ? filterStationId : null,
+        groupLabel: groupScopeLabel,
       }),
     [
-      authorizedAccounts,
+      groupScopedAccounts,
       aggregate?.nodes,
       isConsumer,
       brief?.priorityStationId,
       filterAccountId,
       filterStationId,
+      groupScopeLabel,
     ]
   );
 
@@ -186,18 +288,27 @@ export default function TvSlideshowPage() {
     }
   }, [slides.length, activeIndex]);
 
-  // Fetch Gemini 3.5 grounded TV ticker brief every 5m scoped to selected Account/Station
+  // Fetch Gemini 3.5 grounded TV ticker brief every 5m scoped to selected Account/Station.
+  // A multi-account group cannot be represented by the brief endpoint's single
+  // account scope, so the ticker falls back to deterministic per-slide telemetry
+  // rather than narrating plants outside the selected groups.
   const effectiveBriefAccountId =
     filterAccountId !== 'ALL'
       ? filterAccountId
-      : isConsumer && authorizedAccounts[0]
-        ? authorizedAccounts[0].id
+      : (isConsumer || selectedGroupIds.length > 0) && groupScopedAccounts.length === 1
+        ? groupScopedAccounts[0].id
         : undefined;
   const effectiveBriefStationId =
     filterStationId !== 'ALL' ? filterStationId : undefined;
+  const briefSupportsGroupScope =
+    selectedGroupIds.length === 0 || groupScopedAccounts.length <= 1;
+
+  const briefScopeKey = `${filterAccountId}:${filterStationId}:${selectedGroupIds.join(',')}`;
+  const briefScopeKeyRef = useRef<string>(briefScopeKey);
 
   const fetchBrief = useCallback(async () => {
-    if (!isInitialized || !user) return;
+    if (!isInitialized || !user || !briefSupportsGroupScope) return;
+    const requestedScopeKey = briefScopeKeyRef.current;
     try {
       const qs = new URLSearchParams({ tariffRate: String(tariffRatePhp) });
       if (effectiveBriefAccountId) qs.set('accountId', effectiveBriefAccountId);
@@ -205,7 +316,7 @@ export default function TvSlideshowPage() {
       const res = await fetch(`/api/tv/brief?${qs.toString()}`);
       if (!res.ok) return;
       const json = (await res.json()) as TvBriefResult;
-      if (json.headline) setBrief(json);
+      if (json.headline && briefScopeKeyRef.current === requestedScopeKey) setBrief(json);
     } catch {
       // Retain previous brief or deterministic local summary
     }
@@ -215,7 +326,15 @@ export default function TvSlideshowPage() {
     tariffRatePhp,
     effectiveBriefAccountId,
     effectiveBriefStationId,
+    briefSupportsGroupScope,
   ]);
+
+  // Discard commentary produced for a previous scope when the group filter changes,
+  // and ignore in-flight responses that belong to an older scope.
+  useEffect(() => {
+    briefScopeKeyRef.current = briefScopeKey;
+    setBrief(null);
+  }, [briefScopeKey]);
 
   useEffect(() => {
     void fetchBrief();
@@ -389,6 +508,7 @@ export default function TvSlideshowPage() {
   const bumpHud = useCallback(() => {
     setHudVisible(true);
     if (idleTimerRef.current) clearTimeout(idleTimerRef.current);
+    if (hudHoldRef.current) return;
     idleTimerRef.current = setTimeout(() => {
       setHudVisible(false);
     }, HUD_IDLE_HIDE_MS);
@@ -431,6 +551,61 @@ export default function TvSlideshowPage() {
     window.history.replaceState(null, '', nextUrl);
   }, []);
 
+  const updateUrlGroups = useCallback((nextGroupIds: string[]) => {
+    if (typeof window === 'undefined') return;
+    const params = new URLSearchParams(window.location.search);
+    const serialized = serializePlantGroupIdsParam(nextGroupIds);
+    if (serialized) {
+      params.set('groups', serialized);
+    } else {
+      params.delete('groups');
+    }
+    const qs = params.toString();
+    window.history.replaceState(null, '', `${window.location.pathname}${qs ? `?${qs}` : ''}`);
+    try {
+      if (nextGroupIds.length > 0) {
+        localStorage.setItem(TV_GROUPS_STORAGE_KEY, JSON.stringify(nextGroupIds));
+      } else {
+        localStorage.removeItem(TV_GROUPS_STORAGE_KEY);
+      }
+    } catch {
+      // Storage access unavailable
+    }
+  }, []);
+
+  // Drop selections whose group was deleted (or is no longer visible to this
+  // session) so the slideshow never silently keeps a dead filter.
+  useEffect(() => {
+    if (!groupsInitialized || !groupsSynced || selectedGroupIds.length === 0) return;
+    const availableIds = groupOptions.map((group) => group.id);
+    const next = prunePlantGroupSelection(selectedGroupIds, availableIds);
+    if (next.length === selectedGroupIds.length) return;
+    setSelectedGroupIds(next);
+    setActiveIndex(0);
+    setElapsedMs(0);
+    updateUrlGroups(next);
+  }, [groupsInitialized, groupsSynced, groupOptions, selectedGroupIds, updateUrlGroups]);
+
+  // Keep the account/station pins valid when the active group scope changes.
+  useEffect(() => {
+    if (filterAccountId !== 'ALL' && !groupScopedAccounts.some((a) => a.id === filterAccountId)) {
+      setFilterAccountId('ALL');
+      setFilterStationId('ALL');
+      updateUrlScope('ALL', 'ALL');
+    }
+  }, [filterAccountId, groupScopedAccounts, updateUrlScope]);
+
+  useEffect(() => {
+    if (filterStationId === 'ALL') return;
+    const stationExists = groupScopedAccounts.some((account) =>
+      (account.plants || []).some((plant) => String(plant.stationId) === filterStationId)
+    );
+    if (!stationExists) {
+      setFilterStationId('ALL');
+      updateUrlScope(filterAccountId, 'ALL');
+    }
+  }, [filterStationId, filterAccountId, groupScopedAccounts, updateUrlScope]);
+
   const handleSelectAccount = useCallback(
     (nextAccountId: string) => {
       setFilterAccountId(nextAccountId);
@@ -460,6 +635,41 @@ export default function TvSlideshowPage() {
       updateUrlScope(nextAcc, nextStationId);
     },
     [filterAccountId, scopeStationOptions, updateUrlScope]
+  );
+
+  const handleToggleGroup = useCallback(
+    (groupId: string) => {
+      const next = selectedGroupIds.includes(groupId)
+        ? selectedGroupIds.filter((id) => id !== groupId)
+        : [...selectedGroupIds, groupId];
+      setSelectedGroupIds(next);
+      setSlideDirection('forward');
+      setActiveIndex(0);
+      setElapsedMs(0);
+      updateUrlGroups(next);
+    },
+    [selectedGroupIds, updateUrlGroups]
+  );
+
+  const handleClearGroups = useCallback(() => {
+    setSelectedGroupIds([]);
+    setSlideDirection('forward');
+    setActiveIndex(0);
+    setElapsedMs(0);
+    updateUrlGroups([]);
+  }, [updateUrlGroups]);
+
+  const handleGroupMenuOpenChange = useCallback(
+    (open: boolean) => {
+      hudHoldRef.current = open;
+      if (open) {
+        if (idleTimerRef.current) clearTimeout(idleTimerRef.current);
+        setHudVisible(true);
+      } else {
+        bumpHud();
+      }
+    },
+    [bumpHud]
   );
 
   const goPrev = useCallback(() => {
@@ -569,6 +779,10 @@ export default function TvSlideshowPage() {
 
   const shift = SHIFT_OFFSETS[shiftIndex];
   const progressRatio = slides.length <= 1 ? 1 : elapsedMs / (intervalSec * 1000);
+  const awaitingGroupScope = selectedGroupIds.length > 0 && !groupsInitialized;
+  const showInitialLoader = !scopeHydrated || awaitingGroupScope;
+  const emptyStateHeading =
+    selectedGroupIds.length > 0 ? 'No Plants in Selected Groups' : 'No Authorized Stations';
 
   const ticker = useMemo(
     () =>
@@ -591,7 +805,7 @@ export default function TvSlideshowPage() {
         {announcement}
       </p>
 
-      {loading && slides.length === 0 ? (
+      {showInitialLoader || (loading && slides.length === 0) ? (
         <div className="flex flex-1 min-h-0 items-center justify-center p-8">
           <div className="flex flex-col items-center gap-3 font-mono text-sm text-muted-foreground">
             <Tv size={36} className="text-primary animate-pulse" aria-hidden="true" />
@@ -602,7 +816,7 @@ export default function TvSlideshowPage() {
         <div className="flex flex-1 min-h-0 items-center justify-center p-8">
           <div className="flex flex-col items-center gap-3 text-center">
             <AlertTriangle size={34} className="text-amber-500" aria-hidden="true" />
-            <h1 className="text-xl font-bold text-foreground">No Authorized Stations</h1>
+            <h1 className="text-xl font-bold text-foreground">{emptyStateHeading}</h1>
           </div>
         </div>
       ) : (
@@ -642,10 +856,15 @@ export default function TvSlideshowPage() {
         severity={ticker.severity}
         scopeAccountOptions={scopeAccountOptions}
         scopeStationOptions={scopeStationOptions}
+        scopeGroupOptions={groupOptions}
         selectedAccountId={filterAccountId}
         selectedStationId={filterStationId}
+        selectedGroupIds={selectedGroupIds}
         onSelectAccount={handleSelectAccount}
         onSelectStation={handleSelectStation}
+        onToggleGroup={handleToggleGroup}
+        onClearGroups={handleClearGroups}
+        onGroupMenuOpenChange={handleGroupMenuOpenChange}
         onPrev={goPrev}
         onNext={goNext}
         onSelectSlide={selectSlide}

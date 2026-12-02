@@ -34,9 +34,11 @@ import { HoverInfo } from '@/components/ui/tooltip';
 import { TELEMETRY_DESCRIPTIONS } from '@/lib/descriptions';
 import { CustomerOnboardingCard } from '@/components/account/CustomerOnboardingCard';
 import { useStationAccounts } from './useStationAccounts';
+import { PlantGroupsModal } from './components/PlantGroupsModal';
 
 export default function AccountsManagementPage() {
   const { isAdmin, isConsumer, isViewer, user, setShowAuthModal, setShowConnectModal } = useRole();
+  const [showPlantGroups, setShowPlantGroups] = React.useState(false);
   const {
     displayAccounts,
     directusInfo,
@@ -160,6 +162,18 @@ export default function AccountsManagementPage() {
             <RefreshCw size={14} className={loading || isFetchingDeye ? 'animate-spin text-cyan-400' : 'text-cyan-400'} />
             <span>{loading || isFetchingDeye ? 'Syncing Deye...' : 'Sync from DeyeCloud'}</span>
           </Button>
+
+          {isAdmin ? (
+            <Button
+              variant="outline"
+              onClick={() => setShowPlantGroups(true)}
+              className="gap-2 h-9 text-xs font-semibold"
+              title="Create plant groups and assign plants for the TV slideshow"
+            >
+              <Layers size={14} className="text-cyan-500" />
+              <span>Plant Groups</span>
+            </Button>
+          ) : null}
 
           {isAdmin ? (
             <Button
@@ -859,6 +873,12 @@ export default function AccountsManagementPage() {
           </Card>
         </div>
       )}
+
+      <PlantGroupsModal
+        open={isAdmin && showPlantGroups}
+        accounts={displayAccounts}
+        onClose={() => setShowPlantGroups(false)}
+      />
     </div>
   );
 }

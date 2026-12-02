@@ -202,6 +202,13 @@ export interface BuildTvSlidesOptions {
   priorityStationId?: string | null;
   filterAccountId?: string | null;
   filterStationId?: string | null;
+  /**
+   * Human-readable label for an active plant-group filter. Group mode renders
+   * station-scoped history plus a live group overview; account/fleet history
+   * slides are omitted because those endpoints cannot represent an arbitrary
+   * cross-account station subset.
+   */
+  groupLabel?: string | null;
 }
 
 function summarizeTree(nodesList: FleetAccountNode[]) {
@@ -257,6 +264,11 @@ export function buildTvSlides(
   const fullTree = buildFleetAccountTree(authorizedAccounts, nodes);
   if (fullTree.length === 0) return [];
 
+  const groupLabel =
+    typeof options.groupLabel === 'string' && options.groupLabel.trim().length > 0
+      ? options.groupLabel.trim()
+      : null;
+
   const reqAcc =
     options.filterAccountId && options.filterAccountId !== 'ALL'
       ? options.filterAccountId
@@ -304,9 +316,18 @@ export function buildTvSlides(
         ? { accountId: scopedTree[0].account.id }
         : {};
 
+  // Plant-group scoping can mix arbitrary stations across accounts, but the
+  // history and brief endpoints only aggregate whole accounts or single
+  // stations. Group mode therefore renders station-scoped history plus an
+  // overview computed from live telemetry, and skips account/fleet history
+  // slides that would otherwise leak ungrouped plants into the charts.
+  const isGroupScope = Boolean(groupLabel);
+  const showGroupOverview =
+    isGroupScope && (scopedTree.length > 1 || summary.allPlants.length > 1);
+
   // 1. STATIONS / PLANTS: Per-Station Live Curve & Inverters + Station 7D Analytics
   for (const acc of scopedTree) {
-    if (!reqSta && acc.plants.length > 1) {
+    if (!reqSta && !isGroupScope && acc.plants.length > 1) {
       slides.push({
         id: `account-stations-${acc.account.id}`,
         kind: 'account-stations',
@@ -348,13 +369,15 @@ export function buildTvSlides(
   }
 
   // 2. ACCOUNTS: Account Rollups (Live Telemetry & Account 7D Analytics) after Stations/Plants
-  if (!reqSta) {
+  if (!reqSta && !isGroupScope) {
     for (const acc of scopedTree) {
       if (scopedTree.length === 1 && acc.plants.length === 1) {
         continue;
       }
       const accScope: HistoryScope = { accountId: acc.account.id };
-      const stationCountLabel = `All ${acc.plants.length} ${acc.plants.length === 1 ? 'Station' : 'Stations'}`;
+      const stationCountLabel = `All ${acc.plants.length} ${
+        acc.plants.length === 1 ? 'Station' : 'Stations'
+      }`;
 
       slides.push({
         id: `account-${acc.account.id}`,
@@ -379,12 +402,12 @@ export function buildTvSlides(
     }
   }
 
-  // 3. EXECUTIVE SUMMARY: Multi-account Consolidated Overview, Fleet Curve, & 7D Fleet Summary
-  if (!reqSta && scopedTree.length > 1) {
+  // 3. EXECUTIVE SUMMARY: Consolidated Overview, Fleet Curve, & 7D Fleet Summary
+  if (!reqSta && (scopedTree.length > 1 || showGroupOverview)) {
     slides.push({
       id: 'overview',
       kind: 'overview',
-      title: 'Fleet Summary',
+      title: groupLabel ? `${groupLabel} Summary` : 'Fleet Summary',
       scope: {},
       accounts: scopedTree,
       plants: summary.allPlants,
@@ -400,34 +423,36 @@ export function buildTvSlides(
       offlineCount: summary.offlineCount,
     });
 
-    slides.push({
-      id: 'fleet-curve',
-      kind: 'curve',
-      title: 'Fleet Diurnal Telemetry',
-      scope: {},
-      liveSolarKw: summary.liveSolarKw,
-      capacityKw: summary.capacityKw,
-      dailyYieldKwh: summary.dailyYieldKwh,
-      demandKw: summary.demandKw,
-      gridNetKw: summary.gridNetKw,
-      avgBatterySoc: summary.avgBatterySoc,
-      onlineInverters: summary.onlineInverters,
-      totalInverters: summary.totalInverters,
-      faultCount: summary.faultCount,
-      offlineCount: summary.offlineCount,
-    });
+    if (!isGroupScope) {
+      slides.push({
+        id: 'fleet-curve',
+        kind: 'curve',
+        title: 'Fleet Diurnal Telemetry',
+        scope: {},
+        liveSolarKw: summary.liveSolarKw,
+        capacityKw: summary.capacityKw,
+        dailyYieldKwh: summary.dailyYieldKwh,
+        demandKw: summary.demandKw,
+        gridNetKw: summary.gridNetKw,
+        avgBatterySoc: summary.avgBatterySoc,
+        onlineInverters: summary.onlineInverters,
+        totalInverters: summary.totalInverters,
+        faultCount: summary.faultCount,
+        offlineCount: summary.offlineCount,
+      });
 
-    slides.push({
-      id: 'financial-fleet',
-      kind: 'financial',
-      title: 'Fleet · 7D Summary',
-      scope: {},
-      scopeLabel: `${scopedTree.length} Accounts · ${summary.allPlants.length} Stations`,
-      liveSolarKw: summary.liveSolarKw,
-      dailyYieldKwh: summary.dailyYieldKwh,
-      capacityKw: summary.capacityKw,
-      accounts: scopedTree,
-    });
+      slides.push({
+        id: 'financial-fleet',
+        kind: 'financial',
+        title: 'Fleet · 7D Summary',
+        scope: {},
+        scopeLabel: `${scopedTree.length} Accounts · ${summary.allPlants.length} Stations`,
+        liveSolarKw: summary.liveSolarKw,
+        dailyYieldKwh: summary.dailyYieldKwh,
+        capacityKw: summary.capacityKw,
+        accounts: scopedTree,
+      });
+    }
   }
 
   // 3. Dynamic triage slide strictly when genuine faults or offline assets exist in active scope
@@ -475,7 +500,7 @@ export function buildTvSlides(
     slides.push({
       id: 'triage',
       kind: 'triage',
-      title: 'Asset Health Triage',
+      title: groupLabel ? `${groupLabel} · Asset Health Triage` : 'Asset Health Triage',
       scope: activeScope,
       entries: triageEntries,
       totalFaults: summary.faultCount,

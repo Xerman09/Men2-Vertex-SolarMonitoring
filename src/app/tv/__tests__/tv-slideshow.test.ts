@@ -10,6 +10,11 @@ import {
 } from '../types';
 import { TvSlideDeck } from '../components/TvSlideDeck';
 import { DEFAULT_TV_INTERVAL_SEC, TvHudBar } from '../components/TvHudBar';
+import {
+  filterAccountsByPlantGroupKeys,
+  resolveSelectedPlantGroupKeys,
+  type PlantGroup,
+} from '@/lib/plant-groups';
 import type { AccountSummary, FleetMatrixNode } from '@/lib/types';
 
 function makeMultiTenantFixture(): {
@@ -489,6 +494,93 @@ describe('TV Slideshow Mode View Model, Isolation & UI', () => {
       React.createElement(TvHudBar, { ...common, paused: true, hudVisible: false })
     );
     expect(hiddenWhilePausedHtml).toContain('opacity-0 -translate-y-1.5 pointer-events-none');
+  });
+
+  it('restricts slide deck and HUD controls to the selected plant groups', () => {
+    const { accounts, nodes } = makeMultiTenantFixture();
+    const group: PlantGroup = {
+      id: 'pg_00000000-0000-4000-8000-000000000001',
+      name: 'North Luzon',
+      plants: [
+        { accountId: 'acc-hanvin', stationId: 'st-101' },
+        { accountId: 'acc-tenant-b', stationId: 'st-202' },
+      ],
+      createdAt: '2026-12-01T00:00:00.000Z',
+      updatedAt: '2026-12-01T00:00:00.000Z',
+    };
+
+    const keys = resolveSelectedPlantGroupKeys([group], [group.id]);
+    const scopedAccounts = filterAccountsByPlantGroupKeys(accounts.slice(0, 2), keys);
+    const scopedSlides = buildTvSlides(scopedAccounts, nodes, { groupLabel: group.name });
+
+    // Only grouped stations are represented (st-102 is excluded).
+    const stationScopes = scopedSlides
+      .filter((slide) => slide.kind === 'station')
+      .map((slide) => slide.scope.stationId)
+      .sort();
+    expect(stationScopes).toEqual(['st-101', 'st-202']);
+
+    expect(scopedSlides.some((slide) => slide.id.includes('st-102'))).toBe(false);
+
+    // Group mode renders a live group overview plus correctly station-scoped
+    // history slides. Account/fleet history slides are skipped because those
+    // endpoints cannot represent an arbitrary cross-account station subset.
+    const overview = scopedSlides.find((slide) => slide.kind === 'overview');
+    expect(overview?.title).toBe('North Luzon Summary');
+    if (overview?.kind === 'overview') {
+      expect(overview.liveSolarKw).toBeCloseTo(73.5, 1);
+      expect(overview.plants.map((plant) => String(plant.plant.stationId)).sort()).toEqual([
+        'st-101',
+        'st-202',
+      ]);
+    }
+    expect(scopedSlides.some((slide) => slide.id === 'fleet-curve')).toBe(false);
+    expect(scopedSlides.some((slide) => slide.id === 'financial-fleet')).toBe(false);
+    expect(scopedSlides.some((slide) => slide.kind === 'account')).toBe(false);
+
+    const hudCommon = {
+      slides: scopedSlides,
+      activeIndex: 0,
+      paused: false,
+      intervalSec: DEFAULT_TV_INTERVAL_SEC,
+      progressRatio: 0.5,
+      hudVisible: true,
+      isFullscreen: false,
+      isStale: false,
+      manilaClock: '14:25 PHT',
+      headline: 'Group scope active',
+      severity: 'normal' as const,
+      onPrev: () => {},
+      onNext: () => {},
+      onSelectSlide: () => {},
+      onTogglePause: () => {},
+      onChangeInterval: () => {},
+      onToggleFullscreen: () => {},
+    };
+
+    const groupHudHtml = renderToStaticMarkup(
+      React.createElement(TvHudBar, {
+        ...hudCommon,
+        scopeGroupOptions: [{ id: group.id, name: group.name }],
+        selectedGroupIds: [group.id],
+        onToggleGroup: () => {},
+        onClearGroups: () => {},
+      })
+    );
+    expect(groupHudHtml).toContain('Filter TV by plant group');
+    expect(groupHudHtml).toContain('North Luzon');
+    expect(groupHudHtml).toContain('aria-expanded="false"');
+
+    const allPlantsHudHtml = renderToStaticMarkup(
+      React.createElement(TvHudBar, {
+        ...hudCommon,
+        scopeGroupOptions: [{ id: group.id, name: group.name }],
+        selectedGroupIds: [],
+        onToggleGroup: () => {},
+        onClearGroups: () => {},
+      })
+    );
+    expect(allPlantsHudHtml).toContain('All Plants');
   });
 
   it('excludes internal zero-plant admin login rows while keeping real admin-owned solar accounts', () => {
