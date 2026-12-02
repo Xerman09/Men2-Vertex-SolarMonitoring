@@ -362,7 +362,7 @@ export function TvSlideDeck({
             {slide.kind === 'overview' || slide.kind === 'curve'
               ? `${slide.onlineInverters}/${slide.totalInverters} Online · ${slide.capacityKw.toFixed(0)} kWp`
               : slide.kind === 'account' || slide.kind === 'account-stations'
-                ? `All ${slide.account.plants.length} ${slide.account.plants.length === 1 ? 'Station' : 'Stations'} · ${slide.account.capacityKw.toFixed(0)} kWp`
+                ? `${slide.account.plants.length} ${slide.account.plants.length === 1 ? 'Station' : 'Stations'} · ${slide.account.capacityKw.toFixed(0)} kWp`
                 : slide.kind === 'station'
                   ? `${slide.plant.inverters.length} Inverters · ${slide.plant.capacityKw.toFixed(0)} kWp`
                   : slide.kind === 'financial'
