@@ -86,6 +86,7 @@ export default function TvSlideshowPage() {
   // choice opts out.
   const [displayMode, setDisplayMode] = useState<TvDisplayMode>('grid');
   const hudHoldRef = useRef<boolean>(false);
+  const hudSuppressUntilRef = useRef<number>(0);
 
   const [weeklyByScope, setWeeklyByScope] = useState<Record<string, WeeklyCacheEntry>>({});
   const [weeklyLoadingKeys, setWeeklyLoadingKeys] = useState<Record<string, boolean>>({});
@@ -611,12 +612,24 @@ export default function TvSlideshowPage() {
 
   const hideHud = useCallback(() => {
     if (idleTimerRef.current) clearTimeout(idleTimerRef.current);
+    // The dock keeps itself visible while any child has keyboard focus
+    // (`focus-within`). Blur the hide button so the fade actually completes.
+    if (typeof document !== 'undefined') {
+      const active = document.activeElement;
+      if (active instanceof HTMLElement) active.blur();
+    }
+    // Ignore the trailing pointer/key event from the same interaction so the
+    // dock does not immediately reopen after being hidden.
+    hudSuppressUntilRef.current = Date.now() + 1_000;
     setHudVisible(false);
   }, []);
 
   useEffect(() => {
     bumpHud();
-    const onPointerOrKey = () => bumpHud();
+    const onPointerOrKey = () => {
+      if (Date.now() < hudSuppressUntilRef.current) return;
+      bumpHud();
+    };
     window.addEventListener('mousemove', onPointerOrKey);
     window.addEventListener('touchstart', onPointerOrKey, { passive: true });
     window.addEventListener('keydown', onPointerOrKey);
