@@ -2,12 +2,13 @@ import { describe, it, expect } from 'vitest';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import {
+  TV_CHART_GRID_PAGE_SIZE,
+  buildTvChartGridSlides,
   buildTvSlides,
   computeTvWeeklyProfitSummary,
   filterTvAuthorizedAccounts,
   getSlideTickerCommentary,
   getTvScopeKey,
-  isTvChartGridSlide,
   mergeTvDailySeries,
 } from '../types';
 import { TvSlideDeck } from '../components/TvSlideDeck';
@@ -550,10 +551,7 @@ describe('TV Slideshow Mode View Model, Isolation & UI', () => {
       ]);
     }
 
-    // Grid mode keeps only chart-grid slides; individual stations, overview,
-    // fleet curve, and triage are filtered out.
-    const chartGridSlides = scopedSlides.filter(isTvChartGridSlide);
-    expect(chartGridSlides.map((slide) => slide.id)).toEqual(['financial-group']);
+
 
     const hudCommon = {
       slides: scopedSlides,
@@ -647,13 +645,6 @@ describe('TV Slideshow Mode View Model, Isolation & UI', () => {
       expect(financialAccountSlide.scope).toEqual({ accountId: 'acc-hanvin' });
     }
 
-    // Grid mode keeps only the two chart-grid slides, not the individual
-    // station slides.
-    const chartGridSlides = slides.filter(isTvChartGridSlide);
-    expect(chartGridSlides.map((slide) => slide.kind)).toEqual(['account', 'financial']);
-    expect(chartGridSlides.every((slide) => slide.kind !== 'station')).toBe(true);
-    expect(slides.some((slide) => slide.kind === 'station')).toBe(true);
-
     const accountHtml = renderToStaticMarkup(
       React.createElement(TvSlideDeck, {
         slide: accountSlide!,
@@ -688,7 +679,7 @@ describe('TV Slideshow Mode View Model, Isolation & UI', () => {
 
     const hudHtml = renderToStaticMarkup(
       React.createElement(TvHudBar, {
-        slides: chartGridSlides,
+        slides,
         activeIndex: 0,
         paused: false,
         intervalSec: DEFAULT_TV_INTERVAL_SEC,
@@ -762,6 +753,150 @@ describe('TV Slideshow Mode View Model, Isolation & UI', () => {
     expect(merged[0].performanceRatioPct).toBe(0);
     expect(merged[0].specificYieldKwhKwp).toBe(0);
     expect(merged[1].solarYieldKwh).toBe(80);
+  });
+
+  it('paginates grouped chart grids in strict 2x2 pages without mixing groups', () => {
+    const makePlant = (index: number) => ({
+      stationId: `grid-${index}`,
+      stationName: `Grid Plant ${index}`,
+      installedCapacityKw: 50 + index,
+      liveSolarPowerKw: 10 + index,
+      dailyYieldKwh: 40 + index,
+      consumptionPowerKw: 30 + index,
+      gridPowerKw: index % 2 === 0 ? 2.5 : -1.5,
+      batterySoc: 60,
+      devices: [
+        {
+          deviceSn: `INV-GRID-${index}`,
+          deviceType: 'INVERTER' as const,
+          name: `Inverter ${index}`,
+          model: 'SUN-50K',
+          ratedKw: 50,
+          status: index === 2 ? ('FAULT' as const) : ('ONLINE' as const),
+        },
+      ],
+    });
+
+    const accounts: AccountSummary[] = [
+      {
+        id: 'acc-grid',
+        name: 'Grid Solar',
+        isLive: true,
+        stationCount: 7,
+        deviceCount: 7,
+        inverterCount: 7,
+        loggerCount: 0,
+        liveSolarPowerKw: 100,
+        dailyYieldKwh: 400,
+        capacityKw: 350,
+        status: 'ONLINE',
+        lastPingMs: 10,
+        plants: Array.from({ length: 7 }, (_, index) => makePlant(index + 1)),
+      },
+    ];
+
+    const groupA: PlantGroup = {
+      id: 'pg_00000000-0000-4000-8000-000000000041',
+      name: 'Group A',
+      plants: [1, 2, 3, 4, 5].map((index) => ({
+        accountId: 'acc-grid',
+        stationId: `grid-${index}`,
+      })),
+      createdAt: '2026-12-01T00:00:00.000Z',
+      updatedAt: '2026-12-01T00:00:00.000Z',
+    };
+    const groupB: PlantGroup = {
+      id: 'pg_00000000-0000-4000-8000-000000000042',
+      name: 'Group B',
+      plants: [6, 7, 1].map((index) => ({
+        accountId: 'acc-grid',
+        stationId: `grid-${index}`,
+      })),
+      createdAt: '2026-12-01T00:00:00.000Z',
+      updatedAt: '2026-12-01T00:00:00.000Z',
+    };
+
+    const pages = buildTvChartGridSlides([groupA, groupB], [], accounts);
+    expect(TV_CHART_GRID_PAGE_SIZE).toBe(4);
+    expect(
+      pages.map((page) => [
+        page.groupName,
+        page.chartType,
+        page.plants.length,
+        page.pageIndex,
+        page.pageCount,
+      ])
+    ).toEqual([
+      ['Group A', 'line', 4, 0, 2],
+      ['Group A', 'line', 1, 1, 2],
+      ['Group A', 'bar', 4, 0, 2],
+      ['Group A', 'bar', 1, 1, 2],
+      ['Group B', 'line', 2, 0, 1],
+      ['Group B', 'bar', 2, 0, 1],
+    ]);
+
+    // The fifth Group A plant is alone on page 2.
+    const groupAPageTwo = pages.find(
+      (page) => page.groupName === 'Group A' && page.chartType === 'line' && page.pageIndex === 1
+    );
+    expect(groupAPageTwo?.plants.map((plant) => plant.plant.stationId)).toEqual(['grid-5']);
+
+    // No page mixes groups. Group B's duplicate grid-1 plant is deduplicated.
+    expect(pages.every((page) => page.plants.every((plant) => plant.plant.stationId !== 'grid-1' || page.groupName === 'Group A'))).toBe(true);
+    expect(groupAPageTwo?.plants.length).toBe(1);
+
+    // Selection order drives page order.
+    const selectedOrder = buildTvChartGridSlides(
+      [groupA, groupB],
+      [groupB.id, groupA.id],
+      accounts
+    );
+    expect(selectedOrder[0].groupName).toBe('Group B');
+
+    // Strict 2x2 markup and grouped page metadata.
+    const linePage = pages[0];
+    const lineHtml = renderToStaticMarkup(
+      React.createElement(TvSlideDeck, {
+        slide: linePage,
+        slideIndex: 0,
+        totalSlides: pages.length,
+        tariffRatePhp: 13.9,
+        tariffLabel: 'DECORP',
+        weeklySeries: null,
+      })
+    );
+    expect(lineHtml).toContain('grid-cols-2');
+    expect(lineHtml).toContain('grid-rows-2');
+    expect(lineHtml).toContain('GROUPED LINE CHART GRID');
+    expect(lineHtml).toContain('Grid Plant 1');
+    expect(lineHtml).toContain('Grid Plant 4');
+    expect(lineHtml).not.toContain('Grid Plant 5');
+    expect(lineHtml).not.toContain('NaN');
+
+    const wallTicker = getSlideTickerCommentary(linePage, 13.9, null, null);
+    expect(wallTicker.headline).toContain('Group A');
+    expect(wallTicker.headline).toContain('4 of 5 plants');
+    expect(wallTicker.severity).toBe('critical');
+
+    const barPage = pages.find(
+      (page) => page.groupName === 'Group A' && page.chartType === 'bar' && page.pageIndex === 0
+    )!;
+    const barHtml = renderToStaticMarkup(
+      React.createElement(TvSlideDeck, {
+        slide: barPage,
+        slideIndex: 2,
+        totalSlides: pages.length,
+        tariffRatePhp: 13.9,
+        tariffLabel: 'DECORP',
+        weeklySeries: null,
+        weeklySeriesByScope: {},
+        weeklyLoadingKeys: {},
+      })
+    );
+    expect(barHtml).toContain('GROUPED 7D BAR GRID');
+    expect(barHtml).toContain('Grid Plant 1');
+    expect(barHtml).toContain('No 7D telemetry');
+    expect(barHtml).not.toContain('NaN');
   });
 
   it('excludes internal zero-plant admin login rows while keeping real admin-owned solar accounts', () => {

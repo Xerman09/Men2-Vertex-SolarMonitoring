@@ -31,11 +31,11 @@ import {
 } from './components/TvHudBar';
 import { TvSlideDeck } from './components/TvSlideDeck';
 import {
+  buildTvChartGridSlides,
   buildTvSlides,
   filterTvAuthorizedAccounts,
   getSlideTickerCommentary,
   getTvScopeKey,
-  isTvChartGridSlide,
   mergeTvDailySeries,
   type TvSlide,
 } from './types';
@@ -297,16 +297,11 @@ export default function TvSlideshowPage() {
       buildTvSlides(groupScopedAccounts, aggregate?.nodes || [], {
         isConsumer,
         priorityStationId: brief?.priorityStationId,
-        // Grid mode is account/group-level; station pinning would suppress the
-        // chart grids entirely, so it is ignored while the grid filter is on.
-        filterAccountId:
-          displayMode !== 'grid' && filterAccountId !== 'ALL' ? filterAccountId : null,
-        filterStationId:
-          displayMode !== 'grid' && filterStationId !== 'ALL' ? filterStationId : null,
+        filterAccountId: filterAccountId !== 'ALL' ? filterAccountId : null,
+        filterStationId: filterStationId !== 'ALL' ? filterStationId : null,
         groupLabel: groupScopeLabel,
       }),
     [
-      displayMode,
       groupScopedAccounts,
       aggregate?.nodes,
       isConsumer,
@@ -317,16 +312,20 @@ export default function TvSlideshowPage() {
     ]
   );
 
-  // Grid mode keeps only the chart-grid slides themselves: account line grids,
-  // account 7D bar grids, and the cross-account group 7D bar chart. Individual
-  // station slides, the fleet curve, overview, and triage are excluded.
-  const slides = useMemo(
+  // Grids mode is a strict 2x2 chart deck: pages never mix groups, and a group
+  // with five plants gets a 4-chart page plus a 1-chart page.
+  const chartGridSlides = useMemo(
     () =>
-      displayMode === 'grid'
-        ? baseSlides.filter(isTvChartGridSlide)
-        : baseSlides,
-    [displayMode, baseSlides]
+      buildTvChartGridSlides(
+        visibleGroups,
+        selectedGroupIds,
+        authorizedAccounts,
+        aggregate?.nodes || []
+      ),
+    [visibleGroups, selectedGroupIds, authorizedAccounts, aggregate?.nodes]
   );
+
+  const slides = displayMode === 'grid' ? chartGridSlides : baseSlides;
 
   // Clamp activeIndex if slides count changes (e.g. scope filter or triage slide changes)
   useEffect(() => {
@@ -461,6 +460,15 @@ export default function TvSlideshowPage() {
    */
   const ensureWeeklyForSlide = useCallback(
     (slide: TvSlide) => {
+      if (slide.kind === 'chart-grid') {
+        if (slide.chartType === 'bar') {
+          for (const scope of slide.plantScopes) {
+            ensureWeeklySeriesForScope(scope);
+          }
+        }
+        return;
+      }
+
       if (
         slide.kind === 'financial' &&
         !slide.account &&
@@ -511,7 +519,8 @@ export default function TvSlideshowPage() {
       currentSlide.kind === 'financial' ||
       currentSlide.kind === 'station' ||
       currentSlide.kind === 'account' ||
-      currentSlide.kind === 'curve'
+      currentSlide.kind === 'curve' ||
+      currentSlide.kind === 'chart-grid'
     ) {
       ensureWeeklyForSlide(currentSlide);
     }
@@ -823,7 +832,14 @@ export default function TvSlideshowPage() {
           if (preloadedIndex !== nextIdx && slides[nextIdx]) {
             preloadedIndex = nextIdx;
             const nextSlide = slides[nextIdx];
-            if (nextSlide.kind === 'financial' || nextSlide.kind === 'account') {
+            if (nextSlide.kind === 'chart-grid') {
+              ensureWeeklyForSlide(nextSlide);
+              if (nextSlide.chartType === 'line') {
+                for (const scope of nextSlide.plantScopes) {
+                  void loadScopedHistory(scope, getManilaToday(), false);
+                }
+              }
+            } else if (nextSlide.kind === 'financial' || nextSlide.kind === 'account') {
               ensureWeeklyForSlide(nextSlide);
             } else {
               void loadScopedHistory(nextSlide.scope, getManilaToday(), false);
