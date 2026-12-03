@@ -9,7 +9,6 @@ import {
   Layers,
   Leaf,
   Activity,
-  BarChart3,
 } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
 import { HoverInfo } from '@/components/ui/tooltip';
@@ -22,7 +21,6 @@ import { getManilaToday } from '@/lib/manila-time';
 import type { DailyAnalyticsPoint } from '@/lib/analytics-data';
 import { computeTvWeeklyProfitSummary, getTvScopeKey, type TvSlide } from '../types';
 import { WeeklySolarDemandBars } from './WeeklySolarDemandBars';
-import { TvChartGridBody } from './TvChartGridBody';
 
 interface WeeklyScopeCacheEntry {
   series: DailyAnalyticsPoint[] | null;
@@ -74,8 +72,6 @@ function getSlideEyebrow(slide: TvSlide): string {
       return `STATION · ${slide.accountName}`;
     case 'financial':
       return '7-DAY HARVEST & FINANCIAL YIELD';
-    case 'chart-grid':
-      return slide.chartType === 'line' ? 'GROUPED LINE CHART GRID' : 'GROUPED 7D BAR GRID';
     case 'triage':
       return 'ASSET HEALTH TRIAGE';
   }
@@ -123,12 +119,6 @@ function HeaderIcon({ slide }: { slide: TvSlide }) {
       return <Layers size={22} className="text-primary" aria-hidden="true" />;
     case 'financial':
       return <Leaf size={22} className="text-emerald-400" aria-hidden="true" />;
-    case 'chart-grid':
-      return slide.chartType === 'line' ? (
-        <Activity size={22} className="text-amber-500" aria-hidden="true" />
-      ) : (
-        <BarChart3 size={22} className="text-emerald-400" aria-hidden="true" />
-      );
     case 'triage':
       return <AlertTriangle size={22} className="text-rose-400" aria-hidden="true" />;
     default:
@@ -213,9 +203,7 @@ function TvSlideDeckComponent({
 
               {showHeaderMeta && (
                 <>
-                  {((slide.kind === 'overview' ||
-                    slide.kind === 'curve' ||
-                    slide.kind === 'chart-grid') &&
+                  {((slide.kind === 'overview' || slide.kind === 'curve') &&
                     slide.faultCount > 0) && (
                     <Badge
                       data-tv-header-badge
@@ -225,9 +213,7 @@ function TvSlideDeckComponent({
                       {slide.faultCount} Fault
                     </Badge>
                   )}
-                  {((slide.kind === 'overview' ||
-                    slide.kind === 'curve' ||
-                    slide.kind === 'chart-grid') &&
+                  {((slide.kind === 'overview' || slide.kind === 'curve') &&
                     slide.offlineCount > 0) && (
                     <Badge
                       data-tv-header-badge
@@ -290,9 +276,7 @@ function TvSlideDeckComponent({
                     ? showPrices
                       ? `${slide.scopeLabel} · PHP ${tariffRatePhp.toFixed(2)}/kWh`
                       : slide.scopeLabel
-                    : slide.kind === 'chart-grid'
-                      ? `${slide.plants.length} of ${slide.totalPlants} Plants · ${slide.capacityKw.toFixed(0)} kWp`
-                      : `${slide.totalFaults} Fault · ${slide.totalOffline} Offline`}
+                    : `${slide.totalFaults} Fault · ${slide.totalOffline} Offline`}
             </span>
           </div>
         )}
@@ -300,18 +284,6 @@ function TvSlideDeckComponent({
 
       {/* Main Slide Body Stage (non-scrolling executive 16:9 canvas) */}
       <div className="flex flex-1 min-h-0 flex-col px-[clamp(1.5rem,3.5vw,3.5rem)] py-[clamp(1rem,2.4vh,2rem)]">
-        {/* 0. STRICT 2x2 GROUPED CHART GRID PAGE */}
-        {slide.kind === 'chart-grid' && (
-          <TvChartGridBody
-            slide={slide}
-            tariffRatePhp={tariffRatePhp}
-            exportCreditPhp={exportCreditPhp}
-            weeklySeriesByScope={weeklySeriesByScope}
-            weeklyLoadingKeys={weeklyLoadingKeys}
-            showPrices={showPrices}
-          />
-        )}
-
         {/* 1. MASTER A: FLEET OVERVIEW (Left Hero Metric + Right Portfolio Table) */}
         {slide.kind === 'overview' && (
           <div className="grid flex-1 min-h-0 grid-cols-1 lg:grid-cols-12 gap-6 xl:gap-8 items-stretch">
@@ -531,6 +503,8 @@ function TvSlideDeckComponent({
             todayPoint && (todayPoint.gridExportKwh > 0 || todayPoint.gridImportKwh > 0)
               ? todayPoint.gridExportKwh - todayPoint.gridImportKwh
               : null;
+          const accountGridPlants =
+            slide.kind === 'account' ? slide.gridPlants ?? slide.account.plants : [];
 
           return (
             <div className="grid flex-1 min-h-0 grid-cols-1 lg:grid-cols-12 gap-8 items-stretch">
@@ -611,13 +585,9 @@ function TvSlideDeckComponent({
               </div>
 
               <div className="lg:col-span-8 flex flex-col min-h-[260px]">
-                {slide.kind === 'account' && slide.account.plants.length > 0 ? (
-                  <div
-                    className={`grid flex-1 min-h-0 grid-cols-1 md:grid-cols-2 ${
-                      slide.account.plants.length > 4 ? 'xl:grid-cols-3' : ''
-                    } gap-3 auto-rows-fr`}
-                  >
-                    {slide.account.plants.map((plant) => {
+                {slide.kind === 'account' && accountGridPlants.length > 0 ? (
+                  <div className="grid flex-1 min-h-0 grid-cols-1 md:grid-cols-2 gap-3 auto-rows-fr">
+                    {accountGridPlants.map((plant) => {
                       const stationId = String(plant.plant.stationId);
                       return (
                         <div
@@ -800,6 +770,8 @@ function TvSlideDeckComponent({
           const treesEq = Math.round(co2AvoidedKg / KG_CO2_PER_TREE_ANNUAL);
           const days = weeklySeries ? weeklySeries.slice(-7) : [];
           const hasDemand = Boolean(profit?.hasDemandData);
+          const financialGridPlants =
+            slide.kind === 'financial' ? slide.gridPlants ?? slide.account?.plants ?? [] : [];
           const maxScaleKwh =
             days.length > 0
               ? Math.max(
@@ -897,7 +869,7 @@ function TvSlideDeckComponent({
               <div className="lg:col-span-8 flex flex-col justify-between min-h-[260px]">
                 <div className="flex items-center justify-between gap-4 border-b border-border/40 pb-2.5">
                   <h2 className="font-sans text-base sm:text-lg font-bold text-foreground">
-                    {slide.account && slide.account.plants.length > 0
+                    {financialGridPlants.length > 0
                       ? 'Stations 7D Solar vs. Facility Demand'
                       : 'Daily Solar vs. Facility Demand'}
                   </h2>
@@ -914,13 +886,9 @@ function TvSlideDeckComponent({
                   </div>
                 </div>
 
-                {slide.account && slide.account.plants.length > 0 ? (
-                  <div
-                    className={`grid flex-1 min-h-0 grid-cols-1 md:grid-cols-2 ${
-                      slide.account.plants.length > 4 ? 'xl:grid-cols-3' : ''
-                    } gap-3 pt-3 auto-rows-fr`}
-                  >
-                    {slide.account.plants.map((plant) => {
+                {financialGridPlants.length > 0 ? (
+                  <div className="grid flex-1 min-h-0 grid-cols-1 md:grid-cols-2 gap-3 pt-3 auto-rows-fr">
+                    {financialGridPlants.map((plant) => {
                       const stationId = String(plant.plant.stationId);
                       const scopeKey = getTvScopeKey({
                         accountId: slide.account!.account.id,

@@ -9,7 +9,7 @@ import type { DailyAnalyticsPoint } from '@/lib/analytics-data';
 import type { TvBriefResult, TvBriefSeverity } from '@/lib/gemini-tv-brief';
 import type { AuthUser } from '@/lib/role-context';
 import { PHILIPPINES_GRID_EMISSION_FACTOR_KG_PER_KWH } from '@/lib/tariff-rates';
-import type { PlantGroup } from '@/lib/plant-groups';
+
 import type { AccountSummary, DeviceInfo, FleetMatrixNode } from '@/lib/types';
 
 export interface TvOverviewSlide {
@@ -54,6 +54,8 @@ export interface TvAccountSlide {
   title: string;
   scope: HistoryScope;
   account: FleetAccountNode;
+  /** Page subset of `account.plants` for the chart grid (4 max). */
+  gridPlants?: FleetPlantNode[];
 }
 
 export interface TvAccountStationsSlide {
@@ -107,33 +109,13 @@ export interface TvFinancialSlide {
   capacityKw: number;
   accounts: FleetAccountNode[];
   account?: FleetAccountNode;
+  /** Page subset of `account.plants` for the 7D bar grid (4 max). */
+  gridPlants?: FleetPlantNode[];
   /**
    * Station scopes backing a group-level financial slide. The page merges
    * these station-scoped series so the 7D bars only include grouped plants.
    */
   groupPlantScopes?: HistoryScope[];
-}
-
-export type TvChartGridType = 'line' | 'bar';
-
-export interface TvChartGridSlide {
-  id: string;
-  kind: 'chart-grid';
-  title: string;
-  scope: HistoryScope;
-  groupId: string;
-  groupName: string;
-  chartType: TvChartGridType;
-  plants: FleetPlantNode[];
-  totalPlants: number;
-  pageIndex: number;
-  pageCount: number;
-  plantScopes: HistoryScope[];
-  liveSolarKw: number;
-  dailyYieldKwh: number;
-  capacityKw: number;
-  faultCount: number;
-  offlineCount: number;
 }
 
 export type TvSlide =
@@ -143,8 +125,62 @@ export type TvSlide =
   | TvAccountStationsSlide
   | TvStationSlide
   | TvTriageSlide
-  | TvFinancialSlide
-  | TvChartGridSlide;
+  | TvFinancialSlide;
+
+export const TV_ACCOUNT_PAGE_SIZE = 4;
+
+/** Account-level chart slide: line grid or 7D bar grid. */
+export function isTvAccountChartSlide(slide: TvSlide): boolean {
+  return slide.kind === 'account' || (slide.kind === 'financial' && Boolean(slide.account));
+}
+
+/**
+ * Splits the existing account line-grid and 7D bar-grid slides into pages of at
+ * most four stations. Titles keep the original Account Total / Stations 7D
+ * Analytics wording and gain a `· 1/2` page suffix when split.
+ */
+export function paginateAccountChartSlides(slides: TvSlide[]): TvSlide[] {
+  const paginated: TvSlide[] = [];
+
+  for (const slide of slides) {
+    const plants =
+      slide.kind === 'account'
+        ? slide.account.plants
+        : slide.kind === 'financial' && slide.account
+          ? slide.account.plants
+          : null;
+    if (!plants || plants.length <= TV_ACCOUNT_PAGE_SIZE) {
+      paginated.push(slide);
+      continue;
+    }
+
+    const pages: FleetPlantNode[][] = [];
+    for (let index = 0; index < plants.length; index += TV_ACCOUNT_PAGE_SIZE) {
+      pages.push(plants.slice(index, index + TV_ACCOUNT_PAGE_SIZE));
+    }
+
+    pages.forEach((gridPlants, pageIndex) => {
+      const pageSuffix = ` · ${pageIndex + 1}/${pages.length}`;
+      if (slide.kind === 'account') {
+        paginated.push({
+          ...slide,
+          id: `${slide.id}-p${pageIndex + 1}`,
+          title: `${slide.title}${pageSuffix}`,
+          gridPlants,
+        });
+      } else if (slide.kind === 'financial' && slide.account) {
+        paginated.push({
+          ...slide,
+          id: `${slide.id}-p${pageIndex + 1}`,
+          title: `${slide.title}${pageSuffix}`,
+          gridPlants,
+        });
+      }
+    });
+  }
+
+  return paginated;
+}
 
 export interface TvAuthFilterOptions {
   isAdmin: boolean;
@@ -238,6 +274,11 @@ export interface BuildTvSlidesOptions {
    * fleet history endpoint cannot represent an arbitrary station subset.
    */
   groupLabel?: string | null;
+  /**
+   * Grids mode is account-slide-only, so a single-station account still needs
+   * its Account Total / Stations 7D Analytics pages.
+   */
+  includeSinglePlantAccounts?: boolean;
 }
 
 function summarizeTree(nodesList: FleetAccountNode[]) {
@@ -404,7 +445,11 @@ export function buildTvSlides(
       if (isGroupScope) {
         // A single filtered plant already has its station chart slide.
         if (acc.plants.length < 2) continue;
-      } else if (scopedTree.length === 1 && acc.plants.length === 1) {
+      } else if (
+        !options.includeSinglePlantAccounts &&
+        scopedTree.length === 1 &&
+        acc.plants.length === 1
+      ) {
         continue;
       }
 
@@ -571,121 +616,6 @@ export function buildTvSlides(
       totalFaults: summary.faultCount,
       totalOffline: summary.offlineCount,
     });
-  }
-
-  return slides;
-}
-
-export const TV_CHART_GRID_PAGE_SIZE = 4;
-
-function summarizeChartGridPage(plants: FleetPlantNode[]) {
-  const faultCount = plants.reduce(
-    (sum, plant) => sum + plant.inverters.filter((inv) => inv.status === 'FAULT').length,
-    0
-  );
-  const offlineCount = plants.reduce(
-    (sum, plant) => sum + plant.inverters.filter((inv) => inv.status === 'OFFLINE').length,
-    0
-  );
-  return {
-    liveSolarKw: Number(plants.reduce((sum, plant) => sum + plant.livePowerKw, 0).toFixed(1)),
-    dailyYieldKwh: Number(
-      plants.reduce((sum, plant) => sum + plant.dailyYieldKwh, 0).toFixed(1)
-    ),
-    capacityKw: Number(plants.reduce((sum, plant) => sum + plant.capacityKw, 0).toFixed(1)),
-    faultCount,
-    offlineCount,
-  };
-}
-
-/**
- * Builds the Grids deck as strict 2x2 chart pages:
- * - pages never mix plants from different groups;
- * - each page holds at most four plants, so a fifth plant moves to the next page;
- * - each page has a line-chart version and a 7-day bar-chart version.
- * When multiple groups are selected, their pages are ordered by the selection.
- * A plant assigned to several selected groups is shown once, under the first.
- */
-export function buildTvChartGridSlides(
-  groups: PlantGroup[],
-  selectedGroupIds: string[],
-  authorizedAccounts: AccountSummary[],
-  nodes: FleetMatrixNode[] = []
-): TvChartGridSlide[] {
-  if (!Array.isArray(groups) || groups.length === 0) return [];
-
-  const groupsInOrder: PlantGroup[] =
-    selectedGroupIds.length > 0
-      ? selectedGroupIds
-          .map((id) => groups.find((group) => group.id === id))
-          .filter((group): group is PlantGroup => Boolean(group))
-      : groups;
-  if (groupsInOrder.length === 0) return [];
-
-  const tree = buildFleetAccountTree(authorizedAccounts, nodes);
-  const plantByKey = new Map<string, FleetPlantNode>();
-  for (const account of tree) {
-    for (const plant of account.plants) {
-      plantByKey.set(plant.plantKey, plant);
-    }
-  }
-
-  const usedPlantKeys = new Set<string>();
-  const slides: TvChartGridSlide[] = [];
-
-  for (const group of groupsInOrder) {
-    const plants: FleetPlantNode[] = [];
-    for (const membership of group.plants) {
-      const plantKey = `${membership.accountId}:${membership.stationId}`;
-      if (usedPlantKeys.has(plantKey)) continue;
-      const plant = plantByKey.get(plantKey);
-      if (!plant) continue;
-      usedPlantKeys.add(plantKey);
-      plants.push(plant);
-    }
-    plants.sort(
-      (a, b) =>
-        a.accountName.localeCompare(b.accountName) ||
-        a.plant.stationName.localeCompare(b.plant.stationName) ||
-        a.plantKey.localeCompare(b.plantKey)
-    );
-    if (plants.length === 0) continue;
-
-    const pages: FleetPlantNode[][] = [];
-    for (let index = 0; index < plants.length; index += TV_CHART_GRID_PAGE_SIZE) {
-      pages.push(plants.slice(index, index + TV_CHART_GRID_PAGE_SIZE));
-    }
-
-    for (const chartType of ['line', 'bar'] as const) {
-      pages.forEach((pagePlants, pageIndex) => {
-        const summary = summarizeChartGridPage(pagePlants);
-        const plantScopes = pagePlants.map((plant) => ({
-          accountId: plant.accountId,
-          stationId: String(plant.plant.stationId),
-        }));
-        const pageCount = pages.length;
-        const chartLabel = chartType === 'line' ? 'Line Charts' : '7D Bars';
-
-        slides.push({
-          id: `chart-grid-${chartType}-${group.id}-${pageIndex + 1}`,
-          kind: 'chart-grid',
-          title:
-            pageCount > 1
-              ? `${group.name} · ${chartLabel} ${pageIndex + 1}/${pageCount}`
-              : `${group.name} · ${chartLabel}`,
-          scope: {},
-          groupId: group.id,
-          groupName: group.name,
-          chartType,
-          plants: pagePlants,
-          totalPlants: plants.length,
-          pageIndex,
-          pageCount,
-          plantScopes,
-          ...summary,
-        });
-      });
-    }
   }
 
   return slides;
@@ -991,23 +921,6 @@ export function getSlideTickerCommentary(
           ? `${slide.title}: ${slide.dailyYieldKwh.toFixed(0)} kWh today (${formatSavings(slide.dailyYieldKwh)} at PHP ${tariffRatePhp.toFixed(2)}/kWh)`
           : `${slide.title}: ${slide.dailyYieldKwh.toFixed(0)} kWh today`,
         severity: 'normal',
-      };
-    }
-
-    case 'chart-grid': {
-      const chartLabel = slide.chartType === 'line' ? 'Line grid' : '7D bar grid';
-      const pageNote =
-        slide.pageCount > 1 ? ` ${slide.pageIndex + 1}/${slide.pageCount}` : '';
-      const issueNote =
-        slide.faultCount > 0
-          ? `${slide.faultCount} fault · `
-          : slide.offlineCount > 0
-            ? `${slide.offlineCount} offline · `
-            : '';
-      return {
-        headline: `${slide.groupName} · ${chartLabel}${pageNote}: ${issueNote}${slide.liveSolarKw.toFixed(1)} kW live · ${slide.dailyYieldKwh.toFixed(0)} kWh today · ${slide.plants.length} of ${slide.totalPlants} plants`,
-        severity:
-          slide.faultCount > 0 ? 'critical' : slide.offlineCount > 0 ? 'warning' : 'normal',
       };
     }
 

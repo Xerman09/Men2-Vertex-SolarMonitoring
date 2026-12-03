@@ -31,12 +31,13 @@ import {
 } from './components/TvHudBar';
 import { TvSlideDeck } from './components/TvSlideDeck';
 import {
-  buildTvChartGridSlides,
   buildTvSlides,
   filterTvAuthorizedAccounts,
   getSlideTickerCommentary,
   getTvScopeKey,
+  isTvAccountChartSlide,
   mergeTvDailySeries,
+  paginateAccountChartSlides,
   type TvSlide,
 } from './types';
 
@@ -341,20 +342,27 @@ export default function TvSlideshowPage() {
     ]
   );
 
-  // Grids mode is a strict 2x2 chart deck: pages never mix groups, and a group
-  // with five plants gets a 4-chart page plus a 1-chart page.
-  const chartGridSlides = useMemo(
+  // Grids mode reuses the original account slides but paginates their chart
+  // grids to four stations per page. Build without a group label so the titles
+  // remain "<account> · Account Total (All N Stations)" and
+  // "<account> · Stations 7D Analytics"; the accounts are already group-scoped.
+  const gridBaseSlides = useMemo(
     () =>
-      buildTvChartGridSlides(
-        visibleGroups,
-        selectedGroupIds,
-        authorizedAccounts,
-        aggregate?.nodes || []
-      ),
-    [visibleGroups, selectedGroupIds, authorizedAccounts, aggregate?.nodes]
+      buildTvSlides(groupScopedAccounts, aggregate?.nodes || [], {
+        isConsumer,
+        filterAccountId: null,
+        filterStationId: null,
+        includeSinglePlantAccounts: true,
+      }),
+    [groupScopedAccounts, aggregate?.nodes, isConsumer]
   );
 
-  const slides = displayMode === 'grid' ? chartGridSlides : baseSlides;
+  const gridSlides = useMemo(
+    () => paginateAccountChartSlides(gridBaseSlides.filter(isTvAccountChartSlide)),
+    [gridBaseSlides]
+  );
+
+  const slides = displayMode === 'grid' ? gridSlides : baseSlides;
 
   // Clamp activeIndex if slides count changes (e.g. scope filter or triage slide changes)
   useEffect(() => {
@@ -489,15 +497,6 @@ export default function TvSlideshowPage() {
    */
   const ensureWeeklyForSlide = useCallback(
     (slide: TvSlide) => {
-      if (slide.kind === 'chart-grid') {
-        if (slide.chartType === 'bar') {
-          for (const scope of slide.plantScopes) {
-            ensureWeeklySeriesForScope(scope);
-          }
-        }
-        return;
-      }
-
       if (
         slide.kind === 'financial' &&
         !slide.account &&
@@ -548,8 +547,7 @@ export default function TvSlideshowPage() {
       currentSlide.kind === 'financial' ||
       currentSlide.kind === 'station' ||
       currentSlide.kind === 'account' ||
-      currentSlide.kind === 'curve' ||
-      currentSlide.kind === 'chart-grid'
+      currentSlide.kind === 'curve'
     ) {
       ensureWeeklyForSlide(currentSlide);
     }
@@ -883,17 +881,22 @@ export default function TvSlideshowPage() {
   const preloadSlide = useCallback(
     (slide: TvSlide | undefined) => {
       if (!slide) return;
-      if (slide.kind === 'chart-grid') {
-        if (slide.chartType === 'line') {
-          for (const scope of slide.plantScopes) {
-            void loadScopedHistory(scope, getManilaToday(), false);
-          }
-        } else {
-          ensureWeeklyForSlide(slide);
+      if (slide.kind === 'account') {
+        ensureWeeklyForSlide(slide);
+        const plants = slide.gridPlants ?? slide.account.plants;
+        for (const plant of plants) {
+          void loadScopedHistory(
+            {
+              accountId: slide.account.account.id,
+              stationId: String(plant.plant.stationId),
+            },
+            getManilaToday(),
+            false
+          );
         }
         return;
       }
-      if (slide.kind === 'financial' || slide.kind === 'account') {
+      if (slide.kind === 'financial') {
         ensureWeeklyForSlide(slide);
         return;
       }
@@ -1113,8 +1116,8 @@ export default function TvSlideshowPage() {
   const emptyStateHeading =
     displayMode === 'grid'
       ? selectedGroupIds.length > 0
-        ? 'No Chart Grids for Selected Groups'
-        : 'No Chart Grids Available'
+        ? 'No Account Slides for Selected Groups'
+        : 'No Account Slides Available'
       : selectedGroupIds.length > 0
         ? 'No Plants in Selected Groups'
         : 'No Authorized Stations';

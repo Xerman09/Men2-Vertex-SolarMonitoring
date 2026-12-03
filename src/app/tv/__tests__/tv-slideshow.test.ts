@@ -2,14 +2,14 @@ import { describe, it, expect } from 'vitest';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import {
-  TV_CHART_GRID_PAGE_SIZE,
-  buildTvChartGridSlides,
   buildTvSlides,
   computeTvWeeklyProfitSummary,
   filterTvAuthorizedAccounts,
   getSlideTickerCommentary,
   getTvScopeKey,
+  isTvAccountChartSlide,
   mergeTvDailySeries,
+  paginateAccountChartSlides,
 } from '../types';
 import { TvSlideDeck } from '../components/TvSlideDeck';
 import { DEFAULT_TV_INTERVAL_SEC, TvHudBar } from '../components/TvHudBar';
@@ -705,7 +705,7 @@ describe('TV Slideshow Mode View Model, Isolation & UI', () => {
       })
     );
     expect(hudHtml).toContain('aria-pressed="true"');
-    expect(hudHtml).toContain('Show only chart grids');
+    expect(hudHtml).toContain('Show only account chart grids');
     expect(hudHtml).toContain('Grids');
   });
 
@@ -755,11 +755,11 @@ describe('TV Slideshow Mode View Model, Isolation & UI', () => {
     expect(merged[1].solarYieldKwh).toBe(80);
   });
 
-  it('paginates grouped chart grids in strict 2x2 pages without mixing groups', () => {
+  it('paginates the original account slides to four stations per page', () => {
     const makePlant = (index: number) => ({
-      stationId: `grid-${index}`,
-      stationName: `Grid Plant ${index}`,
-      installedCapacityKw: 50 + index,
+      stationId: `page-${index}`,
+      stationName: `Page Plant ${index}`,
+      installedCapacityKw: 50,
       liveSolarPowerKw: 10 + index,
       dailyYieldKwh: 40 + index,
       consumptionPowerKw: 30 + index,
@@ -767,123 +767,81 @@ describe('TV Slideshow Mode View Model, Isolation & UI', () => {
       batterySoc: 60,
       devices: [
         {
-          deviceSn: `INV-GRID-${index}`,
+          deviceSn: `INV-PAGE-${index}`,
           deviceType: 'INVERTER' as const,
           name: `Inverter ${index}`,
           model: 'SUN-50K',
           ratedKw: 50,
-          status: index === 2 ? ('FAULT' as const) : ('ONLINE' as const),
+          status: 'ONLINE' as const,
         },
       ],
     });
 
-    const accounts: AccountSummary[] = [
-      {
-        id: 'acc-grid',
-        name: 'Grid Solar',
-        isLive: true,
-        stationCount: 7,
-        deviceCount: 7,
-        inverterCount: 7,
-        loggerCount: 0,
-        liveSolarPowerKw: 100,
-        dailyYieldKwh: 400,
-        capacityKw: 350,
-        status: 'ONLINE',
-        lastPingMs: 10,
-        plants: Array.from({ length: 7 }, (_, index) => makePlant(index + 1)),
-      },
-    ];
-
-    const groupA: PlantGroup = {
-      id: 'pg_00000000-0000-4000-8000-000000000041',
-      name: 'Group A',
-      plants: [1, 2, 3, 4, 5].map((index) => ({
-        accountId: 'acc-grid',
-        stationId: `grid-${index}`,
-      })),
-      createdAt: '2026-12-01T00:00:00.000Z',
-      updatedAt: '2026-12-01T00:00:00.000Z',
-    };
-    const groupB: PlantGroup = {
-      id: 'pg_00000000-0000-4000-8000-000000000042',
-      name: 'Group B',
-      plants: [6, 7, 1].map((index) => ({
-        accountId: 'acc-grid',
-        stationId: `grid-${index}`,
-      })),
-      createdAt: '2026-12-01T00:00:00.000Z',
-      updatedAt: '2026-12-01T00:00:00.000Z',
+    const account: AccountSummary = {
+      id: 'acc-pages',
+      name: 'Page Solar',
+      isLive: true,
+      stationCount: 5,
+      deviceCount: 5,
+      inverterCount: 5,
+      loggerCount: 0,
+      liveSolarPowerKw: 100,
+      dailyYieldKwh: 300,
+      capacityKw: 250,
+      status: 'ONLINE',
+      lastPingMs: 10,
+      plants: Array.from({ length: 5 }, (_, index) => makePlant(index + 1)),
     };
 
-    const pages = buildTvChartGridSlides([groupA, groupB], [], accounts);
-    expect(TV_CHART_GRID_PAGE_SIZE).toBe(4);
+    const base = buildTvSlides([account], []);
+    const accountChartSlides = base.filter(isTvAccountChartSlide);
+    expect(accountChartSlides.map((slide) => slide.kind)).toEqual(['account', 'financial']);
+
+    const pages = paginateAccountChartSlides(accountChartSlides);
+    expect(pages.map((slide) => slide.kind)).toEqual([
+      'account',
+      'account',
+      'financial',
+      'financial',
+    ]);
     expect(
-      pages.map((page) => [
-        page.groupName,
-        page.chartType,
-        page.plants.length,
-        page.pageIndex,
-        page.pageCount,
-      ])
-    ).toEqual([
-      ['Group A', 'line', 4, 0, 2],
-      ['Group A', 'line', 1, 1, 2],
-      ['Group A', 'bar', 4, 0, 2],
-      ['Group A', 'bar', 1, 1, 2],
-      ['Group B', 'line', 2, 0, 1],
-      ['Group B', 'bar', 2, 0, 1],
+      pages.map((slide) => (slide.kind === 'account' || slide.kind === 'financial'
+        ? (slide.gridPlants?.length ?? null)
+        : null))
+    ).toEqual([4, 1, 4, 1]);
+    expect(pages.map((slide) => slide.title)).toEqual([
+      'Page Solar · Account Total (All 5 Stations) · 1/2',
+      'Page Solar · Account Total (All 5 Stations) · 2/2',
+      'Page Solar · Stations 7D Analytics · 1/2',
+      'Page Solar · Stations 7D Analytics · 2/2',
     ]);
 
-    // The fifth Group A plant is alone on page 2.
-    const groupAPageTwo = pages.find(
-      (page) => page.groupName === 'Group A' && page.chartType === 'line' && page.pageIndex === 1
-    );
-    expect(groupAPageTwo?.plants.map((plant) => plant.plant.stationId)).toEqual(['grid-5']);
-
-    // No page mixes groups. Group B's duplicate grid-1 plant is deduplicated.
-    expect(pages.every((page) => page.plants.every((plant) => plant.plant.stationId !== 'grid-1' || page.groupName === 'Group A'))).toBe(true);
-    expect(groupAPageTwo?.plants.length).toBe(1);
-
-    // Selection order drives page order.
-    const selectedOrder = buildTvChartGridSlides(
-      [groupA, groupB],
-      [groupB.id, groupA.id],
-      accounts
-    );
-    expect(selectedOrder[0].groupName).toBe('Group B');
-
-    // Strict 2x2 markup and grouped page metadata.
-    const linePage = pages[0];
-    const lineHtml = renderToStaticMarkup(
+    const accountPageOne = pages[0];
+    expect(accountPageOne.kind).toBe('account');
+    const accountHtml = renderToStaticMarkup(
       React.createElement(TvSlideDeck, {
-        slide: linePage,
+        slide: accountPageOne,
         slideIndex: 0,
         totalSlides: pages.length,
         tariffRatePhp: 13.9,
         tariffLabel: 'DECORP',
         weeklySeries: null,
+        showPrices: false,
       })
     );
-    expect(lineHtml).toContain('grid-cols-2');
-    expect(lineHtml).toContain('grid-rows-2');
-    expect(lineHtml).toContain('GROUPED LINE CHART GRID');
-    expect(lineHtml).toContain('Grid Plant 1');
-    expect(lineHtml).toContain('Grid Plant 4');
-    expect(lineHtml).not.toContain('Grid Plant 5');
-    expect(lineHtml).not.toContain('NaN');
+    expect(accountHtml).toContain('grid-cols-2');
+    expect(accountHtml).toContain('Page Plant 1');
+    expect(accountHtml).toContain('Page Plant 4');
+    expect(accountHtml).not.toContain('Page Plant 5');
+    expect(accountHtml).toContain('Account Total (All 5 Stations) · 1/2');
+    expect(accountHtml).not.toContain('PHP');
+    expect(accountHtml).not.toContain('NaN');
 
-    const wallTicker = getSlideTickerCommentary(linePage, 13.9, null, null);
-    expect(wallTicker.headline).toContain('Group A');
-    expect(wallTicker.headline).toContain('4 of 5 plants');
-    expect(wallTicker.severity).toBe('critical');
-
-    const barPage = pages.find(
-      (page) => page.groupName === 'Group A' && page.chartType === 'bar' && page.pageIndex === 0
-    )!;
-    const barHtml = renderToStaticMarkup(
+    const financialPageOne = pages[2];
+    expect(financialPageOne.kind).toBe('financial');
+    const financialHtml = renderToStaticMarkup(
       React.createElement(TvSlideDeck, {
-        slide: barPage,
+        slide: financialPageOne,
         slideIndex: 2,
         totalSlides: pages.length,
         tariffRatePhp: 13.9,
@@ -891,12 +849,14 @@ describe('TV Slideshow Mode View Model, Isolation & UI', () => {
         weeklySeries: null,
         weeklySeriesByScope: {},
         weeklyLoadingKeys: {},
+        showPrices: false,
       })
     );
-    expect(barHtml).toContain('GROUPED 7D BAR GRID');
-    expect(barHtml).toContain('Grid Plant 1');
-    expect(barHtml).toContain('No 7D telemetry');
-    expect(barHtml).not.toContain('NaN');
+    expect(financialHtml).toContain('Page Plant 1');
+    expect(financialHtml).toContain('Page Plant 4');
+    expect(financialHtml).not.toContain('Page Plant 5');
+    expect(financialHtml).toContain('Stations 7D Analytics · 1/2');
+    expect(financialHtml).not.toContain('PHP');
   });
 
   it('gates monetary readouts behind the Prices option', () => {

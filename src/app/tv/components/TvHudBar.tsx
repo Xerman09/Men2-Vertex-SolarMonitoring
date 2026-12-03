@@ -347,8 +347,8 @@ export function TvHudBar({
               type="button"
               onClick={onToggleDisplayMode}
               aria-pressed={displayMode === 'grid'}
-              aria-label="Show only chart grids"
-              title="Show only chart grids (hide individual plant slides)"
+              aria-label="Show only account chart grids"
+              title="Show only account chart grids (hide individual plant slides)"
               className={`inline-flex min-h-[30px] items-center gap-1.5 rounded-lg border px-2 text-[11px] font-mono font-semibold transition-colors cursor-pointer focus-visible:outline-2 focus-visible:outline-ring touch-manipulation ${
                 displayMode === 'grid'
                   ? 'border-primary bg-primary text-primary-foreground'
