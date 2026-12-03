@@ -1,6 +1,7 @@
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
+import { DatabaseSync } from 'node:sqlite';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
   PLANT_GROUP_NAME_MAX_LENGTH,
@@ -18,6 +19,7 @@ import {
   type PlantGroup,
 } from '../plant-groups';
 import {
+  closePlantGroupDatabase,
   createPlantGroup,
   deletePlantGroup,
   readPlantGroupDefaults,
@@ -224,6 +226,7 @@ describe('plant group file store', () => {
   });
 
   afterEach(() => {
+    closePlantGroupDatabase();
     if (originalDataDir === undefined) delete process.env.DSM_DATA_DIR;
     else process.env.DSM_DATA_DIR = originalDataDir;
     fs.rmSync(tempDir, { recursive: true, force: true });
@@ -305,7 +308,43 @@ describe('plant group file store', () => {
     ).toMatchObject({ ok: false, status: 400 });
     expect(readPlantGroupDefaults()).toEqual([first.group.id]);
 
-    const raw = fs.readFileSync(path.join(tempDir, 'plant-groups.json'), 'utf8');
-    expect(JSON.parse(raw).defaultGroupIds).toEqual([first.group.id]);
+    const rawDb = new DatabaseSync(path.join(tempDir, 'dsm.sqlite'));
+    const rows = rawDb
+      .prepare('SELECT group_id FROM plant_group_defaults ORDER BY rowid ASC')
+      .all() as unknown as Array<{ group_id: string }>;
+    rawDb.close();
+    expect(rows.map((row) => row.group_id)).toEqual([first.group.id]);
+  });
+
+  it('migrates the legacy JSON store into SQLite once', () => {
+    const legacyPath = path.join(tempDir, 'plant-groups.json');
+    fs.writeFileSync(
+      legacyPath,
+      JSON.stringify({
+        version: 1,
+        groups: [
+          {
+            id: GROUP_ID,
+            name: 'Legacy Group',
+            plants: [{ accountId: 'acc-legacy', stationId: 'st-legacy' }],
+            createdAt: '2026-01-01T00:00:00.000Z',
+            updatedAt: '2026-01-01T00:00:00.000Z',
+          },
+        ],
+        defaultGroupIds: [GROUP_ID],
+      }),
+      'utf8'
+    );
+
+    expect(readPlantGroups()).toMatchObject([
+      {
+        id: GROUP_ID,
+        name: 'Legacy Group',
+        plants: [{ accountId: 'acc-legacy', stationId: 'st-legacy' }],
+      },
+    ]);
+    expect(readPlantGroupDefaults()).toEqual([GROUP_ID]);
+    expect(fs.existsSync(legacyPath)).toBe(false);
+    expect(fs.existsSync(`${legacyPath}.migrated`)).toBe(true);
   });
 });
