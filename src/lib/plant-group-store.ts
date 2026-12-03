@@ -8,6 +8,7 @@ import {
   PLANT_GROUP_NAME_MAX_LENGTH,
   normalizePlantGroupMemberships,
   normalizePlantGroupName,
+  parsePlantGroupDefaults,
   parsePlantGroupStore,
   serializePlantGroupStore,
   type PlantGroup,
@@ -63,12 +64,34 @@ export function readPlantGroups(): PlantGroup[] {
   }
 }
 
-function writePlantGroups(groups: PlantGroup[]): boolean {
+export function readPlantGroupDefaults(): string[] {
+  const storePath = getPlantGroupStorePath();
+  try {
+    if (!fs.existsSync(storePath)) return [];
+    const parsed = JSON.parse(fs.readFileSync(storePath, 'utf8'));
+    return parsePlantGroupDefaults(parsed, parsePlantGroupStore(parsed));
+  } catch (error) {
+    const code =
+      error && typeof error === 'object' && 'code' in error
+        ? String((error as { code?: unknown }).code)
+        : '';
+    if (code !== 'ENOENT') {
+      log.warn('Failed reading plant group defaults', { storePath }, error);
+    }
+    return [];
+  }
+}
+
+function writePlantGroups(groups: PlantGroup[], defaultGroupIds: string[]): boolean {
   const storePath = getPlantGroupStorePath();
   const tempPath = `${storePath}.tmp.${process.pid}.${Date.now()}`;
   try {
     fs.mkdirSync(path.dirname(storePath), { recursive: true });
-    fs.writeFileSync(tempPath, JSON.stringify(serializePlantGroupStore(groups), null, 2), 'utf8');
+    fs.writeFileSync(
+      tempPath,
+      JSON.stringify(serializePlantGroupStore(groups, defaultGroupIds), null, 2),
+      'utf8'
+    );
     fs.renameSync(tempPath, storePath);
     return true;
   } catch (error) {
@@ -109,6 +132,7 @@ export function createPlantGroup(input: CreatePlantGroupInput): PlantGroupMutati
   }
 
   const groups = readPlantGroups();
+  const defaultGroupIds = readPlantGroupDefaults();
   if (groups.length >= PLANT_GROUP_MAX_COUNT) {
     return {
       ok: false,
@@ -129,7 +153,7 @@ export function createPlantGroup(input: CreatePlantGroupInput): PlantGroupMutati
     updatedAt: timestamp,
   };
 
-  if (!writePlantGroups([...groups, group])) {
+  if (!writePlantGroups([...groups, group], defaultGroupIds)) {
     return { ok: false, status: 500, error: 'Failed to persist plant group' };
   }
   return { ok: true, group };
@@ -145,6 +169,7 @@ export function updatePlantGroup(
   updates: UpdatePlantGroupInput
 ): PlantGroupMutationResult {
   const groups = readPlantGroups();
+  const defaultGroupIds = readPlantGroupDefaults();
   const index = groups.findIndex((group) => group.id === id);
   if (index < 0) {
     return { ok: false, status: 404, error: 'Plant group not found' };
@@ -184,7 +209,7 @@ export function updatePlantGroup(
   };
   const nextGroups = groups.map((row, i) => (i === index ? group : row));
 
-  if (!writePlantGroups(nextGroups)) {
+  if (!writePlantGroups(nextGroups, defaultGroupIds)) {
     return { ok: false, status: 500, error: 'Failed to persist plant group changes' };
   }
   return { ok: true, group };
@@ -196,8 +221,27 @@ export function deletePlantGroup(id: string): PlantGroupDeleteResult {
     return { ok: false, status: 404, error: 'Plant group not found' };
   }
   const nextGroups = groups.filter((group) => group.id !== id);
-  if (!writePlantGroups(nextGroups)) {
+  const nextDefaults = readPlantGroupDefaults().filter((groupId) => groupId !== id);
+  if (!writePlantGroups(nextGroups, nextDefaults)) {
     return { ok: false, status: 500, error: 'Failed to delete plant group' };
   }
   return { ok: true, id };
+}
+
+export type PlantGroupDefaultsResult =
+  | { ok: true; defaultGroupIds: string[] }
+  | { ok: false; status: 400 | 500; error: string };
+
+export function setPlantGroupDefaults(ids: string[]): PlantGroupDefaultsResult {
+  const groups = readPlantGroups();
+  const validIds = new Set(groups.map((group) => group.id));
+  const unknown = ids.filter((id) => !validIds.has(id));
+  if (unknown.length > 0) {
+    return { ok: false, status: 400, error: 'One or more plant groups do not exist' };
+  }
+  const defaultGroupIds = Array.from(new Set(ids));
+  if (!writePlantGroups(groups, defaultGroupIds)) {
+    return { ok: false, status: 500, error: 'Failed to persist TV default groups' };
+  }
+  return { ok: true, defaultGroupIds };
 }

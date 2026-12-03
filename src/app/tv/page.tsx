@@ -8,6 +8,7 @@ import { useTariff } from '@/lib/tariff-context';
 import { getManilaNowParts, getManilaToday } from '@/lib/manila-time';
 import { loadScopedHistory, type HistoryScope } from '@/app/fleet/components/useScopedHistory';
 import { usePolling } from '@/lib/usePolling';
+import { createLogger } from '@/lib/logger';
 import type { DailyAnalyticsPoint } from '@/lib/analytics-data';
 import type { TvBriefResult } from '@/lib/gemini-tv-brief';
 import type { AggregatedFleetSummary } from '@/lib/types';
@@ -51,6 +52,8 @@ const TV_GROUPS_STORAGE_KEY = 'dsm_tv_group_ids';
 const TV_VIEW_STORAGE_KEY = 'dsm_tv_view_mode_v2';
 const TV_PRICES_STORAGE_KEY = 'dsm_tv_show_prices';
 
+const log = createLogger('TvSlideshow');
+
 type TvDisplayMode = 'slides' | 'grid';
 
 const SHIFT_OFFSETS: ReadonlyArray<{ x: number; y: number }> = [
@@ -83,6 +86,10 @@ export default function TvSlideshowPage() {
   const [plantGroups, setPlantGroups] = useState<PlantGroup[]>([]);
   const [groupsInitialized, setGroupsInitialized] = useState<boolean>(false);
   const [groupsSynced, setGroupsSynced] = useState<boolean>(false);
+  const [defaultGroupIds, setDefaultGroupIds] = useState<string[]>([]);
+  const [savingDefaultGroups, setSavingDefaultGroups] = useState<boolean>(false);
+  const groupSelectionExplicitRef = useRef<boolean>(false);
+  const defaultAppliedRef = useRef<boolean>(false);
   const [selectedGroupIds, setSelectedGroupIds] = useState<string[]>([]);
   // Grids is the default TV view; an explicit ?view=slides or a saved Slides
   // choice opts out.
@@ -132,7 +139,10 @@ export default function TvSlideshowPage() {
     if (staParam && staParam !== 'ALL') setFilterStationId(staParam);
 
     const groupParam = params.get('groups');
-    if (groupParam) {
+    if (params.has('groups')) {
+      // An explicit ?groups= param (including empty = all groups) always wins
+      // over the admin-managed TV default.
+      groupSelectionExplicitRef.current = true;
       const parsedGroups = parsePlantGroupIdsParam(groupParam);
       setSelectedGroupIds(parsedGroups);
       try {
@@ -146,7 +156,11 @@ export default function TvSlideshowPage() {
       }
     } else {
       try {
-        setSelectedGroupIds(parsePlantGroupIdsParam(localStorage.getItem(TV_GROUPS_STORAGE_KEY)));
+        const storedGroups = parsePlantGroupIdsParam(
+          localStorage.getItem(TV_GROUPS_STORAGE_KEY)
+        );
+        groupSelectionExplicitRef.current = storedGroups.length > 0;
+        setSelectedGroupIds(storedGroups);
       } catch {
         // Storage access unavailable
       }
@@ -232,11 +246,15 @@ export default function TvSlideshowPage() {
     try {
       const res = await fetch('/api/plant-groups');
       if (!res.ok) return;
-      const json = (await res.json()) as { groups?: PlantGroup[] };
+      const json = (await res.json()) as {
+        groups?: PlantGroup[];
+        defaultGroupIds?: string[];
+      };
       if (Array.isArray(json.groups)) {
         setPlantGroups(json.groups);
         setGroupsSynced(true);
       }
+      setDefaultGroupIds(Array.isArray(json.defaultGroupIds) ? json.defaultGroupIds : []);
     } catch {
       // Retain last verified group definitions
     } finally {
@@ -272,6 +290,34 @@ export default function TvSlideshowPage() {
     () => visibleGroups.map((group) => ({ id: group.id, name: group.name })),
     [visibleGroups]
   );
+
+  const visibleDefaultGroupIds = useMemo(() => {
+    const available = new Set(groupOptions.map((group) => group.id));
+    return defaultGroupIds.filter((id) => available.has(id));
+  }, [defaultGroupIds, groupOptions]);
+
+  // Apply the admin-managed TV default once, only when this kiosk has no
+  // explicit ?groups= override or saved group selection.
+  useEffect(() => {
+    if (defaultAppliedRef.current) return;
+    if (!groupsInitialized || !groupsSynced) return;
+    defaultAppliedRef.current = true;
+    if (groupSelectionExplicitRef.current || visibleDefaultGroupIds.length === 0) return;
+
+    const same =
+      visibleDefaultGroupIds.length === selectedGroupIds.length &&
+      visibleDefaultGroupIds.every((id) => selectedGroupIds.includes(id));
+    if (!same) {
+      setSelectedGroupIds(visibleDefaultGroupIds);
+      setActiveIndex(0);
+      setElapsedMs(0);
+    }
+  }, [
+    groupsInitialized,
+    groupsSynced,
+    visibleDefaultGroupIds,
+    selectedGroupIds,
+  ]);
 
   const groupScopeLabel = useMemo(
     () =>
@@ -837,6 +883,29 @@ export default function TvSlideshowPage() {
     updateUrlGroups([]);
   }, [updateUrlGroups]);
 
+  const handleSetDefaultGroups = useCallback(async () => {
+    if (savingDefaultGroups) return;
+    setSavingDefaultGroups(true);
+    try {
+      const visibleIds = new Set(groupOptions.map((group) => group.id));
+      const defaultGroupIds = selectedGroupIds.filter((id) => visibleIds.has(id));
+      const res = await fetch('/api/plant-groups/defaults', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ defaultGroupIds }),
+      });
+      if (!res.ok) throw new Error(`default groups ${res.status}`);
+      const json = (await res.json()) as { defaultGroupIds?: string[] };
+      if (Array.isArray(json.defaultGroupIds)) {
+        setDefaultGroupIds(json.defaultGroupIds);
+      }
+    } catch (error) {
+      log.error('Failed saving TV default groups', { error });
+    } finally {
+      setSavingDefaultGroups(false);
+    }
+  }, [selectedGroupIds, groupOptions, savingDefaultGroups]);
+
   const handleToggleDisplayMode = useCallback(() => {
     const nextMode: TvDisplayMode = displayMode === 'grid' ? 'slides' : 'grid';
     setDisplayMode(nextMode);
@@ -1201,12 +1270,15 @@ export default function TvSlideshowPage() {
         selectedAccountId={filterAccountId}
         selectedStationId={filterStationId}
         selectedGroupIds={selectedGroupIds}
+        defaultGroupIds={visibleDefaultGroupIds}
+        savingDefaultGroups={savingDefaultGroups}
         displayMode={displayMode}
         showPrices={showPrices}
         onSelectAccount={handleSelectAccount}
         onSelectStation={handleSelectStation}
         onToggleGroup={handleToggleGroup}
         onClearGroups={handleClearGroups}
+        onSetDefaultGroups={isAdmin ? handleSetDefaultGroups : undefined}
         onGroupMenuOpenChange={handleGroupMenuOpenChange}
         onToggleDisplayMode={handleToggleDisplayMode}
         onTogglePrices={handleTogglePrices}

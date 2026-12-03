@@ -16,6 +16,7 @@ import {
   Layers,
   LayoutGrid,
   Banknote,
+  Star,
   Radio,
 } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
@@ -61,12 +62,15 @@ interface TvHudBarProps {
   selectedAccountId?: string;
   selectedStationId?: string;
   selectedGroupIds?: string[];
+  defaultGroupIds?: string[];
+  savingDefaultGroups?: boolean;
   displayMode?: 'slides' | 'grid';
   showPrices?: boolean;
   onSelectAccount?: (accountId: string) => void;
   onSelectStation?: (stationId: string) => void;
   onToggleGroup?: (groupId: string) => void;
   onClearGroups?: () => void;
+  onSetDefaultGroups?: () => void;
   onGroupMenuOpenChange?: (open: boolean) => void;
   onToggleDisplayMode?: () => void;
   onTogglePrices?: () => void;
@@ -144,12 +148,15 @@ export function TvHudBar({
   selectedAccountId = 'ALL',
   selectedStationId = 'ALL',
   selectedGroupIds = [],
+  defaultGroupIds = [],
+  savingDefaultGroups = false,
   displayMode = 'slides',
   showPrices = false,
   onSelectAccount,
   onSelectStation,
   onToggleGroup,
   onClearGroups,
+  onSetDefaultGroups,
   onGroupMenuOpenChange,
   onToggleDisplayMode,
   onTogglePrices,
@@ -175,6 +182,10 @@ export function TvHudBar({
     displayMode === 'grid' && selectedGroupIds.length === 0
       ? 'All Groups'
       : getPlantGroupSelectionLabel(scopeGroupOptions, selectedGroupIds);
+  const defaultGroupSet = new Set(defaultGroupIds);
+  const isCurrentDefault =
+    selectedGroupIds.length === defaultGroupIds.length &&
+    selectedGroupIds.every((id) => defaultGroupSet.has(id));
 
   const closeGroupMenu = () => {
     setGroupMenuOpen(false);
@@ -334,6 +345,40 @@ export function TvHudBar({
                       </button>
                     );
                   })}
+
+                  {onSetDefaultGroups && (
+                    <>
+                      <div className="my-1 border-t border-border/60" aria-hidden="true" />
+                      <button
+                        type="button"
+                        role="menuitem"
+                        onClick={onSetDefaultGroups}
+                        disabled={savingDefaultGroups || isCurrentDefault}
+                        title="New TV sessions open with this group selection"
+                        className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-xs text-foreground transition-colors hover:bg-muted cursor-pointer disabled:cursor-default disabled:opacity-70"
+                      >
+                        <Star
+                          size={12}
+                          className={
+                            isCurrentDefault
+                              ? 'shrink-0 fill-amber-400 text-amber-400'
+                              : 'shrink-0 text-muted-foreground'
+                          }
+                          aria-hidden="true"
+                        />
+                        <span className="min-w-0 flex-1 truncate">
+                          {savingDefaultGroups
+                            ? 'Saving…'
+                            : isCurrentDefault
+                              ? 'TV default'
+                              : 'Set as TV default'}
+                        </span>
+                        {isCurrentDefault && (
+                          <Check size={11} className="shrink-0 text-emerald-500" aria-hidden="true" />
+                        )}
+                      </button>
+                    </>
+                  )}
                 </div>
               )}
             </div>

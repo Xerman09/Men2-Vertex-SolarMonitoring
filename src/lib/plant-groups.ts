@@ -28,6 +28,8 @@ export interface PlantGroup {
 export interface PlantGroupStoreFile {
   version: 1;
   groups: PlantGroup[];
+  /** Group ids the TV slideshow should use when no kiosk override exists. */
+  defaultGroupIds: string[];
 }
 
 /**
@@ -123,8 +125,31 @@ export function parsePlantGroupStore(raw: unknown): PlantGroup[] {
   return groups;
 }
 
-export function serializePlantGroupStore(groups: PlantGroup[]): PlantGroupStoreFile {
-  return { version: 1, groups };
+export function serializePlantGroupStore(
+  groups: PlantGroup[],
+  defaultGroupIds: string[] = []
+): PlantGroupStoreFile {
+  const validIds = new Set(groups.map((group) => group.id));
+  return {
+    version: 1,
+    groups,
+    defaultGroupIds: Array.from(new Set(defaultGroupIds.filter((id) => validIds.has(id)))),
+  };
+}
+
+/** Parses the TV-default selection, dropping deleted/unknown group ids. */
+export function parsePlantGroupDefaults(raw: unknown, groups: PlantGroup[]): string[] {
+  if (!raw || typeof raw !== 'object') return [];
+  const candidate = raw as Record<string, unknown>;
+  if (!Array.isArray(candidate.defaultGroupIds)) return [];
+  const validIds = new Set(groups.map((group) => group.id));
+  const defaults: string[] = [];
+  for (const value of candidate.defaultGroupIds) {
+    if (typeof value !== 'string') continue;
+    const id = value.trim();
+    if (validIds.has(id) && !defaults.includes(id)) defaults.push(id);
+  }
+  return defaults;
 }
 
 /**

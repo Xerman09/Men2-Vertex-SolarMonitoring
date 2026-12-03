@@ -15,6 +15,7 @@ import {
 import {
   createPlantGroup,
   deletePlantGroup,
+  readPlantGroupDefaults,
   readPlantGroups,
   updatePlantGroup,
 } from '@/lib/plant-group-store';
@@ -111,7 +112,9 @@ export const GET = withGate(
         session.role === 'consumer'
           ? await filterGroupsForConsumer(readPlantGroups(), session)
           : readPlantGroups();
-      return NextResponse.json({ groups });
+      const visibleIds = new Set(groups.map((group) => group.id));
+      const defaultGroupIds = readPlantGroupDefaults().filter((id) => visibleIds.has(id));
+      return NextResponse.json({ groups, defaultGroupIds });
     } catch (error) {
       log.error('Failed reading plant groups', error);
       return NextResponse.json({ error: 'Failed to read plant groups' }, { status: 500 });

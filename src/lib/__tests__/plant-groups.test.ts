@@ -20,7 +20,9 @@ import {
 import {
   createPlantGroup,
   deletePlantGroup,
+  readPlantGroupDefaults,
   readPlantGroups,
+  setPlantGroupDefaults,
   updatePlantGroup,
 } from '../plant-group-store';
 import type { AccountSummary } from '../types';
@@ -271,5 +273,39 @@ describe('plant group file store', () => {
       ok: false,
       status: 400,
     });
+  });
+
+  it('persists and prunes the TV default group selection', () => {
+    const first = createPlantGroup({ name: 'North' });
+    const second = createPlantGroup({ name: 'South' });
+    expect(first.ok && second.ok).toBe(true);
+    if (!first.ok || !second.ok) return;
+
+    expect(
+      setPlantGroupDefaults([first.group.id, second.group.id, first.group.id])
+    ).toMatchObject({
+      ok: true,
+      defaultGroupIds: [first.group.id, second.group.id],
+    });
+    expect(readPlantGroupDefaults()).toEqual([first.group.id, second.group.id]);
+
+    // Unrelated group mutations preserve the default selection.
+    createPlantGroup({ name: 'East' });
+    expect(readPlantGroupDefaults()).toEqual([first.group.id, second.group.id]);
+
+    // Deleting a default group removes it from the default selection.
+    deletePlantGroup(second.group.id);
+    expect(readPlantGroupDefaults()).toEqual([first.group.id]);
+
+    expect(
+      setPlantGroupDefaults([
+        first.group.id,
+        'pg_00000000-0000-4000-8000-000000000099',
+      ])
+    ).toMatchObject({ ok: false, status: 400 });
+    expect(readPlantGroupDefaults()).toEqual([first.group.id]);
+
+    const raw = fs.readFileSync(path.join(tempDir, 'plant-groups.json'), 'utf8');
+    expect(JSON.parse(raw).defaultGroupIds).toEqual([first.group.id]);
   });
 });
