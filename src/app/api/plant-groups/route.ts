@@ -108,12 +108,15 @@ export const GET = withGate(
   },
   async (_req, { session }) => {
     try {
+      const allGroups = await readPlantGroups();
       const groups =
         session.role === 'consumer'
-          ? await filterGroupsForConsumer(readPlantGroups(), session)
-          : readPlantGroups();
+          ? await filterGroupsForConsumer(allGroups, session)
+          : allGroups;
       const visibleIds = new Set(groups.map((group) => group.id));
-      const defaultGroupIds = readPlantGroupDefaults().filter((id) => visibleIds.has(id));
+      const defaultGroupIds = (await readPlantGroupDefaults()).filter((id) =>
+        visibleIds.has(id)
+      );
       return NextResponse.json({ groups, defaultGroupIds });
     } catch (error) {
       log.error('Failed reading plant groups', error);
@@ -145,7 +148,7 @@ export const POST = withGate(
       );
     }
 
-    const result = createPlantGroup(parsed.data);
+    const result = await createPlantGroup(parsed.data);
     if (!result.ok) {
       return NextResponse.json({ error: result.error }, { status: result.status });
     }
@@ -177,7 +180,7 @@ export const PUT = withGate(
     }
 
     const { id, name, plants } = parsed.data;
-    const result = updatePlantGroup(id, { name, plants });
+    const result = await updatePlantGroup(id, { name, plants });
     if (!result.ok) {
       return NextResponse.json({ error: result.error }, { status: result.status });
     }
@@ -203,7 +206,7 @@ export const DELETE = withGate(
       return NextResponse.json({ error: 'Valid plant group "id" is required' }, { status: 400 });
     }
 
-    const result = deletePlantGroup(parsed.data.id);
+    const result = await deletePlantGroup(parsed.data.id);
     if (!result.ok) {
       return NextResponse.json({ error: result.error }, { status: result.status });
     }

@@ -1,8 +1,4 @@
-import fs from 'fs';
-import os from 'os';
-import path from 'path';
-import { DatabaseSync } from 'node:sqlite';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   PLANT_GROUP_NAME_MAX_LENGTH,
   filterAccountsByPlantGroupKeys,
@@ -19,7 +15,6 @@ import {
   type PlantGroup,
 } from '../plant-groups';
 import {
-  closePlantGroupDatabase,
   createPlantGroup,
   deletePlantGroup,
   readPlantGroupDefaults,
@@ -215,27 +210,179 @@ describe('plant group domain helpers', () => {
   });
 });
 
-describe('plant group file store', () => {
-  let tempDir: string;
-  let originalDataDir: string | undefined;
+interface FakeGroupRow {
+  id: string;
+  name: string;
+  created_at: string;
+  updated_at: string;
+}
+
+interface FakeMemberRow {
+  id: number;
+  group_id: string;
+  account_id: string;
+  station_id: string;
+}
+
+interface FakeDefaultRow {
+  id: number;
+  group_id: string;
+}
+
+describe('plant group Directus store', () => {
+  let groups: FakeGroupRow[];
+  let members: FakeMemberRow[];
+  let defaults: FakeDefaultRow[];
+  let nextMemberId: number;
+  let nextDefaultId: number;
+  let originalBaseUrl: string | undefined;
+  let originalApiToken: string | undefined;
+
+  const json = (data: unknown, status = 200) =>
+    new Response(JSON.stringify({ data }), {
+      status,
+      headers: { 'Content-Type': 'application/json' },
+    });
+
+  const failure = (status: number, message: string) =>
+    new Response(JSON.stringify({ errors: [{ message }] }), {
+      status,
+      headers: { 'Content-Type': 'application/json' },
+    });
+
+  const fakeFetch = async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = new URL(
+      typeof input === 'string'
+        ? input
+        : input instanceof URL
+          ? input.toString()
+          : input.url
+    );
+    const method = (init?.method || 'GET').toUpperCase();
+    const body = init?.body ? JSON.parse(String(init.body)) : null;
+    const parts = url.pathname.split('/').filter(Boolean);
+    const collection = parts[1];
+    const id = parts[2] ? decodeURIComponent(parts[2]) : null;
+
+    const groupsCollection = 'iot_solar_plant_groups';
+    const membersCollection = 'iot_solar_plant_group_members';
+    const defaultsCollection = 'iot_solar_plant_group_defaults';
+
+    if (method === 'GET' && collection === groupsCollection && !id) {
+      return json(groups);
+    }
+    if (method === 'GET' && collection === membersCollection && !id) {
+      const filter = url.searchParams.get('filter[group_id][_eq]');
+      return json(filter ? members.filter((row) => row.group_id === filter) : members);
+    }
+    if (method === 'GET' && collection === defaultsCollection && !id) {
+      return json(defaults);
+    }
+
+    if (method === 'POST' && collection === groupsCollection) {
+      if (
+        groups.some(
+          (group) =>
+            group.id === body.id ||
+            group.name.toLowerCase() === String(body.name).toLowerCase()
+        )
+      ) {
+        return failure(400, 'UNIQUE constraint failed: plant_groups.name');
+      }
+      const row: FakeGroupRow = {
+        id: String(body.id),
+        name: String(body.name),
+        created_at: String(body.created_at || new Date().toISOString()),
+        updated_at: String(body.updated_at || new Date().toISOString()),
+      };
+      groups.push(row);
+      return json(row);
+    }
+
+    if (method === 'PATCH' && collection === groupsCollection && id) {
+      if (
+        groups.some(
+          (group) =>
+            group.id !== id &&
+            group.name.toLowerCase() === String(body.name).toLowerCase()
+        )
+      ) {
+        return failure(400, 'UNIQUE constraint failed: plant_groups.name');
+      }
+      const row = groups.find((group) => group.id === id);
+      if (!row) return failure(404, 'Item not found');
+      row.name = String(body.name);
+      row.updated_at = String(body.updated_at || new Date().toISOString());
+      return json(row);
+    }
+
+    if (method === 'DELETE' && collection === groupsCollection && id) {
+      if (!groups.some((group) => group.id === id)) return failure(404, 'Item not found');
+      groups = groups.filter((group) => group.id !== id);
+      members = members.filter((member) => member.group_id !== id);
+      defaults = defaults.filter((row) => row.group_id !== id);
+      return json(null);
+    }
+
+    if (method === 'POST' && collection === membersCollection) {
+      const rows = Array.isArray(body) ? body : [body];
+      for (const item of rows) {
+        members.push({
+          id: nextMemberId++,
+          group_id: String(item.group_id),
+          account_id: String(item.account_id),
+          station_id: String(item.station_id),
+        });
+      }
+      return json(rows);
+    }
+
+    if (method === 'DELETE' && collection === membersCollection && id) {
+      members = members.filter((member) => member.id !== Number(id));
+      return json(null);
+    }
+
+    if (method === 'POST' && collection === defaultsCollection) {
+      const rows = Array.isArray(body) ? body : [body];
+      for (const item of rows) {
+        defaults.push({ id: nextDefaultId++, group_id: String(item.group_id) });
+      }
+      return json(rows);
+    }
+
+    if (method === 'DELETE' && collection === defaultsCollection && id) {
+      defaults = defaults.filter((row) => row.id !== Number(id));
+      return json(null);
+    }
+
+    return failure(404, 'Not found');
+  };
 
   beforeEach(() => {
-    originalDataDir = process.env.DSM_DATA_DIR;
-    tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsm-plant-groups-'));
-    process.env.DSM_DATA_DIR = tempDir;
+    groups = [];
+    members = [];
+    defaults = [];
+    nextMemberId = 1;
+    nextDefaultId = 1;
+    originalBaseUrl = process.env.DIRECTUS_BASE_URL;
+    originalApiToken = process.env.DIRECTUS_API_TOKEN;
+    process.env.DIRECTUS_BASE_URL = 'http://directus.test';
+    process.env.DIRECTUS_API_TOKEN = 'test-token';
+    vi.stubGlobal('fetch', fakeFetch);
   });
 
   afterEach(() => {
-    closePlantGroupDatabase();
-    if (originalDataDir === undefined) delete process.env.DSM_DATA_DIR;
-    else process.env.DSM_DATA_DIR = originalDataDir;
-    fs.rmSync(tempDir, { recursive: true, force: true });
+    vi.unstubAllGlobals();
+    if (originalBaseUrl === undefined) delete process.env.DIRECTUS_BASE_URL;
+    else process.env.DIRECTUS_BASE_URL = originalBaseUrl;
+    if (originalApiToken === undefined) delete process.env.DIRECTUS_API_TOKEN;
+    else process.env.DIRECTUS_API_TOKEN = originalApiToken;
   });
 
-  it('creates, renames, reassigns, and deletes groups atomically', () => {
-    expect(readPlantGroups()).toEqual([]);
+  it('creates, reads, updates, and deletes groups through Directus', async () => {
+    expect(await readPlantGroups()).toEqual([]);
 
-    const created = createPlantGroup({
+    const created = await createPlantGroup({
       name: '  North  Luzon ',
       plants: [
         { accountId: 'acc-a', stationId: 'st-1' },
@@ -246,105 +393,80 @@ describe('plant group file store', () => {
     if (!created.ok) return;
     expect(created.group.name).toBe('North Luzon');
     expect(created.group.plants).toEqual([{ accountId: 'acc-a', stationId: 'st-1' }]);
-    expect(readPlantGroups()).toHaveLength(1);
+    expect(await readPlantGroups()).toMatchObject([
+      { id: created.group.id, name: 'North Luzon' },
+    ]);
 
-    const duplicate = createPlantGroup({ name: 'north luzon' });
+    const duplicate = await createPlantGroup({ name: 'north luzon' });
     expect(duplicate).toMatchObject({ ok: false, status: 409 });
 
-    const renamed = updatePlantGroup(created.group.id, {
+    const updated = await updatePlantGroup(created.group.id, {
       name: 'North Luzon Sites',
       plants: [{ accountId: 'acc-b', stationId: 'st-9' }],
     });
-    expect(renamed.ok).toBe(true);
-    if (!renamed.ok) return;
-    expect(renamed.group.name).toBe('North Luzon Sites');
-    expect(renamed.group.plants).toEqual([{ accountId: 'acc-b', stationId: 'st-9' }]);
+    expect(updated.ok).toBe(true);
+    if (!updated.ok) return;
+    expect(updated.group.name).toBe('North Luzon Sites');
+    expect(updated.group.plants).toEqual([{ accountId: 'acc-b', stationId: 'st-9' }]);
 
-    const missing = updatePlantGroup('pg_00000000-0000-4000-8000-000000000099', {
-      name: 'Nope',
-    });
+    const missing = await updatePlantGroup(
+      'pg_00000000-0000-4000-8000-000000000099',
+      { name: 'Nope' }
+    );
     expect(missing).toMatchObject({ ok: false, status: 404 });
 
-    expect(deletePlantGroup(created.group.id).ok).toBe(true);
-    expect(readPlantGroups()).toEqual([]);
-    expect(deletePlantGroup(created.group.id)).toMatchObject({ ok: false, status: 404 });
-  });
-
-  it('rejects blank and overlong names', () => {
-    expect(createPlantGroup({ name: '   ' })).toMatchObject({ ok: false, status: 400 });
-    expect(createPlantGroup({ name: 'x'.repeat(PLANT_GROUP_NAME_MAX_LENGTH + 1) })).toMatchObject({
+    expect(await deletePlantGroup(created.group.id)).toMatchObject({ ok: true });
+    expect(await readPlantGroups()).toEqual([]);
+    expect(await deletePlantGroup(created.group.id)).toMatchObject({
       ok: false,
-      status: 400,
+      status: 404,
     });
   });
 
-  it('persists and prunes the TV default group selection', () => {
-    const first = createPlantGroup({ name: 'North' });
-    const second = createPlantGroup({ name: 'South' });
-    expect(first.ok && second.ok).toBe(true);
-    if (!first.ok || !second.ok) return;
+  it('stores, replaces, and cascades the TV default selection', async () => {
+    const north = await createPlantGroup({ name: 'North' });
+    const south = await createPlantGroup({ name: 'South' });
+    expect(north.ok && south.ok).toBe(true);
+    if (!north.ok || !south.ok) return;
 
     expect(
-      setPlantGroupDefaults([first.group.id, second.group.id, first.group.id])
+      await setPlantGroupDefaults([north.group.id, south.group.id, north.group.id])
     ).toMatchObject({
       ok: true,
-      defaultGroupIds: [first.group.id, second.group.id],
+      defaultGroupIds: [north.group.id, south.group.id],
     });
-    expect(readPlantGroupDefaults()).toEqual([first.group.id, second.group.id]);
+    expect(await readPlantGroupDefaults()).toEqual([north.group.id, south.group.id]);
 
-    // Unrelated group mutations preserve the default selection.
-    createPlantGroup({ name: 'East' });
-    expect(readPlantGroupDefaults()).toEqual([first.group.id, second.group.id]);
-
-    // Deleting a default group removes it from the default selection.
-    deletePlantGroup(second.group.id);
-    expect(readPlantGroupDefaults()).toEqual([first.group.id]);
+    expect(await setPlantGroupDefaults([south.group.id])).toMatchObject({
+      ok: true,
+      defaultGroupIds: [south.group.id],
+    });
+    expect(await readPlantGroupDefaults()).toEqual([south.group.id]);
 
     expect(
-      setPlantGroupDefaults([
-        first.group.id,
+      await setPlantGroupDefaults([
+        south.group.id,
         'pg_00000000-0000-4000-8000-000000000099',
       ])
     ).toMatchObject({ ok: false, status: 400 });
-    expect(readPlantGroupDefaults()).toEqual([first.group.id]);
+    expect(await readPlantGroupDefaults()).toEqual([south.group.id]);
 
-    const rawDb = new DatabaseSync(path.join(tempDir, 'dsm.sqlite'));
-    const rows = rawDb
-      .prepare('SELECT group_id FROM plant_group_defaults ORDER BY rowid ASC')
-      .all() as unknown as Array<{ group_id: string }>;
-    rawDb.close();
-    expect(rows.map((row) => row.group_id)).toEqual([first.group.id]);
+    await deletePlantGroup(south.group.id);
+    expect(await readPlantGroupDefaults()).toEqual([]);
   });
 
-  it('migrates the legacy JSON store into SQLite once', () => {
-    const legacyPath = path.join(tempDir, 'plant-groups.json');
-    fs.writeFileSync(
-      legacyPath,
-      JSON.stringify({
-        version: 1,
-        groups: [
-          {
-            id: GROUP_ID,
-            name: 'Legacy Group',
-            plants: [{ accountId: 'acc-legacy', stationId: 'st-legacy' }],
-            createdAt: '2026-01-01T00:00:00.000Z',
-            updatedAt: '2026-01-01T00:00:00.000Z',
-          },
-        ],
-        defaultGroupIds: [GROUP_ID],
-      }),
-      'utf8'
-    );
-
-    expect(readPlantGroups()).toMatchObject([
-      {
-        id: GROUP_ID,
-        name: 'Legacy Group',
-        plants: [{ accountId: 'acc-legacy', stationId: 'st-legacy' }],
-      },
-    ]);
-    expect(readPlantGroupDefaults()).toEqual([GROUP_ID]);
-    expect(fs.existsSync(legacyPath)).toBe(false);
-    expect(fs.existsSync(`${legacyPath}.migrated`)).toBe(true);
+  it('rejects blank and overlong names', async () => {
+    expect(await createPlantGroup({ name: '   ' })).toMatchObject({
+      ok: false,
+      status: 400,
+    });
+    expect(
+      await createPlantGroup({ name: 'x'.repeat(PLANT_GROUP_NAME_MAX_LENGTH + 1) })
+    ).toMatchObject({
+      ok: false,
+      status: 400,
+    });
+    expect(groups).toEqual([]);
   });
 });
+

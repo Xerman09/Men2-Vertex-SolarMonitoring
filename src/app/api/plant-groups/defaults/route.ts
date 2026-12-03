@@ -34,7 +34,7 @@ export const PUT = withGate(
       );
     }
 
-    const result = setPlantGroupDefaults(parsed.data.defaultGroupIds);
+    const result = await setPlantGroupDefaults(parsed.data.defaultGroupIds);
     if (!result.ok) {
       return NextResponse.json({ error: result.error }, { status: result.status });
     }

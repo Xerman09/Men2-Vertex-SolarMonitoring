@@ -12,8 +12,7 @@ services:
       - HOSTNAME=0.0.0.0
       - PORT=3005
       - ALLOW_INSECURE_INTERNAL=0
-      - DSM_DATABASE_PATH=/app/data/dsm.sqlite
-      - DSM_PLANT_GROUPS_DIR=/app/data
+
     volumes:
       - ./deye-accounts.json:/app/deye-accounts.json
       - ./deye-history-cache.json:/app/deye-history-cache.json
