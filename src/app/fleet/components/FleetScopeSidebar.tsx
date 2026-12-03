@@ -41,13 +41,82 @@ export function FleetScopeSidebar({
   totalPlantsCount,
   totalInvertersCount,
 }: FleetScopeSidebarProps) {
+  const SIDEBAR_MIN_WIDTH = 240;
+  const SIDEBAR_MAX_WIDTH = 420;
+  const SIDEBAR_DEFAULT_WIDTH = 290;
+  const SIDEBAR_WIDTH_KEY = 'fleet-scope-sidebar-width';
+
+  const [sidebarWidth, setSidebarWidth] = React.useState(SIDEBAR_DEFAULT_WIDTH);
+  const [isResizing, setIsResizing] = React.useState(false);
+  const drag = React.useRef({ x: 0, width: SIDEBAR_DEFAULT_WIDTH });
+
+  const applyWidth = (next: number) => {
+    const clamped = Math.min(
+      SIDEBAR_MAX_WIDTH,
+      Math.max(SIDEBAR_MIN_WIDTH, Math.round(next)),
+    );
+    setSidebarWidth(clamped);
+    try {
+      window.localStorage.setItem(SIDEBAR_WIDTH_KEY, String(clamped));
+    } catch {
+      // Storage may be unavailable; the width still applies this session.
+    }
+  };
+
+  React.useEffect(() => {
+    try {
+      const stored = Number(window.localStorage.getItem(SIDEBAR_WIDTH_KEY));
+      if (Number.isFinite(stored) && stored > 0) {
+        setSidebarWidth(
+          Math.min(SIDEBAR_MAX_WIDTH, Math.max(SIDEBAR_MIN_WIDTH, stored)),
+        );
+      }
+    } catch {
+      // Ignore unavailable storage.
+    }
+  }, []);
+
+  const handlePointerDown = (event: React.PointerEvent<HTMLDivElement>) => {
+    if (event.button !== 0) return;
+    event.preventDefault();
+    event.currentTarget.setPointerCapture(event.pointerId);
+    drag.current = { x: event.clientX, width: sidebarWidth };
+    setIsResizing(true);
+  };
+
+  const handlePointerMove = (event: React.PointerEvent<HTMLDivElement>) => {
+    if (!event.currentTarget.hasPointerCapture(event.pointerId)) return;
+    applyWidth(drag.current.width + (event.clientX - drag.current.x));
+  };
+
+  const endResize = (event: React.PointerEvent<HTMLDivElement>) => {
+    if (event.currentTarget.hasPointerCapture(event.pointerId)) {
+      event.currentTarget.releasePointerCapture(event.pointerId);
+    }
+    setIsResizing(false);
+  };
+
+  const handleResizeKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
+    const step = event.shiftKey ? 32 : 16;
+    if (event.key === 'ArrowRight') applyWidth(sidebarWidth + step);
+    else if (event.key === 'ArrowLeft') applyWidth(sidebarWidth - step);
+    else if (event.key === 'Home') applyWidth(SIDEBAR_MIN_WIDTH);
+    else if (event.key === 'End') applyWidth(SIDEBAR_MAX_WIDTH);
+    else return;
+    event.preventDefault();
+  };
   const fleetUtilPct =
     totalFleetCapKw > 0
       ? Math.min(100, (totalFleetSolarKw / totalFleetCapKw) * 100)
       : 0;
 
   return (
-    <aside className="w-full lg:w-[290px] xl:w-[320px] shrink-0 lg:sticky lg:top-4 fleet-containment">
+    <aside
+      style={{ '--vos-sidebar-width': `${sidebarWidth}px` } as React.CSSProperties}
+      className={`relative w-full lg:w-[var(--vos-sidebar-width,290px)] shrink-0 lg:sticky lg:top-4 fleet-containment ${
+        isResizing ? 'transition-none' : ''
+      }`}
+    >
       <div className="rounded-2xl border border-border/70 bg-card overflow-hidden shadow-xs">
         <div className="px-3.5 py-2.5 bg-muted/40 border-b border-border/60 flex items-center justify-between gap-2">
           <h2 className="text-xs font-bold uppercase tracking-wider font-mono text-foreground">
@@ -257,6 +326,24 @@ export function FleetScopeSidebar({
           </ul>
         </nav>
       </div>
+
+      {/* Resize handle: pointer drag plus keyboard arrows (WCAG 2.5.7). */}
+      <div
+        role="separator"
+        aria-orientation="vertical"
+        aria-label="Resize fleet scope sidebar"
+        aria-valuenow={Math.round(sidebarWidth)}
+        aria-valuemin={SIDEBAR_MIN_WIDTH}
+        aria-valuemax={SIDEBAR_MAX_WIDTH}
+        tabIndex={0}
+        onPointerDown={handlePointerDown}
+        onPointerMove={handlePointerMove}
+        onPointerUp={endResize}
+        onPointerCancel={endResize}
+        onDoubleClick={() => applyWidth(SIDEBAR_DEFAULT_WIDTH)}
+        onKeyDown={handleResizeKeyDown}
+        className="hidden lg:block absolute inset-y-0 -right-1 z-20 w-2 cursor-col-resize touch-none select-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+      />
     </aside>
   );
 }
