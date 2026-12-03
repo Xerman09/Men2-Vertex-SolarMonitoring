@@ -6,6 +6,7 @@ import {
   Building2,
   AlertTriangle,
   Globe,
+  Layers,
 } from 'lucide-react';
 import { useAccount } from '@/lib/account-context';
 import { useRole } from '@/lib/role-context';
@@ -28,6 +29,13 @@ import { FleetScopeSidebar } from './components/FleetScopeSidebar';
 import { FleetDetailWorkspace } from './components/FleetDetailWorkspace';
 import { FleetNocTable } from './components/FleetNocTable';
 import { clearScopedHistoryCache } from './components/useScopedHistory';
+import { PlantGroupsModal } from '@/app/accounts/components/PlantGroupsModal';
+import {
+  filterAccountsByPlantGroupKeys,
+  filterPlantGroupsForAccounts,
+  resolveSelectedPlantGroupKeys,
+  type PlantGroup,
+} from '@/lib/plant-groups';
 
 const log = createLogger('FleetMonitoring');
 const FLEET_CACHE_KEY = 'fleet:aggregate';
@@ -69,6 +77,11 @@ export default function FleetMonitoringPage() {
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('ALL');
   const [sortKey, setSortKey] = useState<FleetSortKey>('severity');
   const [viewMode, setViewMode] = useState<FleetViewMode>('workspace');
+
+  // Plant groups: filter the fleet tree and surface membership on plant rows.
+  const [plantGroups, setPlantGroups] = useState<PlantGroup[]>([]);
+  const [selectedGroupId, setSelectedGroupId] = useState<string>('ALL');
+  const [showPlantGroups, setShowPlantGroups] = useState<boolean>(false);
 
   // Expanded tree nodes in Left Scope Navigator
   const [expandedAccountIds, setExpandedAccountIds] = useState<Set<string>>(new Set());
@@ -113,9 +126,24 @@ export default function FleetMonitoringPage() {
     [seedAccountsFromFleet]
   );
 
+  const fetchPlantGroups = useCallback(async () => {
+    try {
+      const res = await fetch('/api/plant-groups');
+      if (!res.ok) throw new Error(`plant groups ${res.status}`);
+      const json = (await res.json()) as { groups?: PlantGroup[] };
+      setPlantGroups(Array.isArray(json.groups) ? json.groups : []);
+    } catch (err) {
+      log.error('Failed to fetch plant groups', { error: err });
+    }
+  }, []);
+
   useEffect(() => {
     fetchFleet(false);
   }, [fetchFleet]);
+
+  useEffect(() => {
+    void fetchPlantGroups();
+  }, [fetchPlantGroups]);
 
   useEffect(() => {
     if (autoRefreshInterval <= 0) return;
@@ -172,10 +200,50 @@ export default function FleetMonitoringPage() {
     return nonDemo.length > 0 ? nonDemo : sourceAccounts;
   }, [fleetData, accounts, isAdmin]);
 
+  const availablePlantGroups = useMemo(
+    () => filterPlantGroupsForAccounts(plantGroups, authorizedAccounts),
+    [plantGroups, authorizedAccounts]
+  );
+
+  const selectedGroup = useMemo(
+    () => availablePlantGroups.find((group) => group.id === selectedGroupId) || null,
+    [availablePlantGroups, selectedGroupId]
+  );
+
+  // Keep the filter selection valid when a group is deleted or loses members.
+  useEffect(() => {
+    if (
+      selectedGroupId !== 'ALL' &&
+      !availablePlantGroups.some((group) => group.id === selectedGroupId)
+    ) {
+      setSelectedGroupId('ALL');
+    }
+  }, [availablePlantGroups, selectedGroupId]);
+
+  const groupScopedAccounts = useMemo(() => {
+    const keys = resolveSelectedPlantGroupKeys(
+      availablePlantGroups,
+      selectedGroup ? [selectedGroup.id] : []
+    );
+    return filterAccountsByPlantGroupKeys(authorizedAccounts, keys);
+  }, [authorizedAccounts, availablePlantGroups, selectedGroup]);
+
+  const plantGroupNamesByKey = useMemo(() => {
+    const namesByKey: Record<string, string[]> = {};
+    for (const group of availablePlantGroups) {
+      for (const membership of group.plants) {
+        const key = `${membership.accountId}:${membership.stationId}`;
+        const names = namesByKey[key] || (namesByKey[key] = []);
+        if (!names.includes(group.name)) names.push(group.name);
+      }
+    }
+    return namesByKey;
+  }, [availablePlantGroups]);
+
   // Normalized Account -> Plant -> Inverter tree with authentic telemetry only
   const accountTree = useMemo(
-    () => buildFleetAccountTree(authorizedAccounts, fleetData?.nodes || []),
-    [authorizedAccounts, fleetData]
+    () => buildFleetAccountTree(groupScopedAccounts, fleetData?.nodes || []),
+    [groupScopedAccounts, fleetData]
   );
 
   // Initialize left-sidebar account expansion so plants are 1 click away
@@ -237,6 +305,36 @@ export default function FleetMonitoringPage() {
 
     return { mode: 'account', accountId: selectedAccountId };
   }, [isConsumer, isFleetView, selectedAccountId, selectedStationId, accountTree]);
+
+  // If a group filter removes the selected account/plant, fall back to a valid
+  // scope so the detail workspace never points at an invisible asset.
+  useEffect(() => {
+    if (selectedGroupId === 'ALL' || scopeSelection.mode === 'fleet') return;
+    const account = scopeSelection.accountId
+      ? groupScopedAccounts.find((row) => row.id === scopeSelection.accountId)
+      : null;
+    const plantInGroup =
+      scopeSelection.mode !== 'plant' ||
+      Boolean(
+        account?.plants?.some(
+          (plant) => String(plant.stationId) === String(scopeSelection.stationId)
+        )
+      );
+    if (account && plantInGroup) return;
+
+    if (isConsumer) {
+      const firstAccountId = groupScopedAccounts[0]?.id;
+      if (firstAccountId) selectAccountAndPlant(firstAccountId, 'ALL');
+    } else {
+      selectAccountAndPlant('ALL_FLEET', 'ALL');
+    }
+  }, [
+    selectedGroupId,
+    groupScopedAccounts,
+    scopeSelection,
+    isConsumer,
+    selectAccountAndPlant,
+  ]);
 
   // Ensure selected account stays expanded in sidebar when switched from TopBar
   useEffect(() => {
@@ -460,10 +558,23 @@ export default function FleetMonitoringPage() {
           </div>
         </div>
 
-        <div className="flex items-center gap-2 text-[11px] font-mono text-muted-foreground shrink-0">
-          <span className="size-1.5 rounded-full bg-emerald-500 animate-pulse" aria-hidden="true" />
-          <span>Scope:</span>
-          <strong className="text-foreground truncate max-w-[200px]">{scopeLabel}</strong>
+        <div className="flex items-center gap-2 shrink-0">
+          {isAdmin && (
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => setShowPlantGroups(true)}
+              title="Create plant groups and assign plants"
+            >
+              <Layers size={13} aria-hidden="true" />
+              <span className="hidden sm:inline">Plant Groups</span>
+            </Button>
+          )}
+          <div className="flex items-center gap-2 text-[11px] font-mono text-muted-foreground">
+            <span className="size-1.5 rounded-full bg-emerald-500 animate-pulse" aria-hidden="true" />
+            <span>Scope:</span>
+            <strong className="text-foreground truncate max-w-[200px]">{scopeLabel}</strong>
+          </div>
         </div>
       </div>
 
@@ -476,6 +587,12 @@ export default function FleetMonitoringPage() {
         statusCounts={statusCounts}
         sortKey={sortKey}
         onSortKeyChange={setSortKey}
+        groupOptions={availablePlantGroups.map((group) => ({
+          id: group.id,
+          name: group.name,
+        }))}
+        selectedGroupId={selectedGroupId}
+        onGroupChange={setSelectedGroupId}
         viewMode={viewMode}
         onViewModeChange={setViewMode}
         autoRefreshInterval={autoRefreshInterval}
@@ -542,6 +659,7 @@ export default function FleetMonitoringPage() {
             onClick={() => {
               setSearchQuery('');
               setStatusFilter('ALL');
+              setSelectedGroupId('ALL');
             }}
             className="mt-4"
           >
@@ -564,6 +682,7 @@ export default function FleetMonitoringPage() {
             totalFleetCapKw={sidebarTotals.cap}
             totalPlantsCount={sidebarTotals.plants}
             totalInvertersCount={sidebarTotals.inverters}
+            plantGroupNamesByKey={plantGroupNamesByKey}
           />
 
           {/* Right Pane: Detail Workspace (Visual Curves or High-Density NOC Matrix) */}
@@ -590,11 +709,21 @@ export default function FleetMonitoringPage() {
                 onToggleAccountEnabled={handleToggleAccountEnabled}
                 onNavigateToPlantScope={navigateToPlantScope}
                 onNavigateToDevice={navigateToDevice}
+                plantGroupNamesByKey={plantGroupNamesByKey}
               />
             )}
           </div>
         </div>
       )}
+
+      <PlantGroupsModal
+        open={isAdmin && showPlantGroups}
+        accounts={authorizedAccounts}
+        onClose={() => setShowPlantGroups(false)}
+        onGroupsChanged={() => {
+          void fetchPlantGroups();
+        }}
+      />
     </div>
   );
 }

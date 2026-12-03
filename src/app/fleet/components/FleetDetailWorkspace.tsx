@@ -15,6 +15,7 @@ import {
   AlertTriangle,
   WifiOff,
   Radio,
+  Tag,
 } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -51,6 +52,7 @@ interface FleetDetailWorkspaceProps {
     deviceSn: string,
     destination: '/hardware-telemetry' | '/energy-flow'
   ) => void;
+  plantGroupNamesByKey?: Record<string, string[]>;
 }
 
 interface HoverMetricRow {
@@ -97,10 +99,12 @@ function buildAccountHoverRows(acc: FleetAccountNode): HoverMetricRow[] {
 /** Builds structured station sizing and yield rows for plant hover tooltips. */
 function buildPlantHoverRows(
   plant: FleetPlantNode,
-  accountLabel?: string
+  accountLabel?: string,
+  groupNames: string[] = []
 ): HoverMetricRow[] {
   return [
     ...(accountLabel ? [{ label: 'Account', value: accountLabel }] : []),
+    ...(groupNames.length > 0 ? [{ label: 'Groups', value: groupNames.join(', ') }] : []),
     { label: 'Inverters', value: String(plant.inverters.length) },
     {
       label: 'Installed',
@@ -138,6 +142,7 @@ export function FleetDetailWorkspace({
   onToggleAccountEnabled,
   onNavigateToPlantScope,
   onNavigateToDevice,
+  plantGroupNamesByKey,
 }: FleetDetailWorkspaceProps) {
   const selectedAcc =
     selection.accountId
@@ -155,6 +160,7 @@ export function FleetDetailWorkspace({
     const isFault = plant.status === 'FAULT';
     const isOffline = plant.status === 'OFFLINE';
     const isStandby = plant.status === 'STANDBY';
+    const groupNames = plantGroupNamesByKey?.[plant.plantKey] ?? [];
 
     return (
       <article
@@ -192,7 +198,8 @@ export function FleetDetailWorkspace({
                     <ScopeHoverMetrics
                       rows={buildPlantHoverRows(
                         plant,
-                        showAccountSubtitle ? plant.accountName : undefined
+                        showAccountSubtitle ? plant.accountName : undefined,
+                        groupNames
                       )}
                     />
                   }
@@ -240,6 +247,16 @@ export function FleetDetailWorkspace({
             aria-hidden="true"
           />
         </div>
+
+        {groupNames.length > 0 && (
+          <div
+            className="relative z-10 -mt-1 flex min-w-0 items-center gap-1 font-mono text-[9.5px] text-primary/80"
+            title={groupNames.join(', ')}
+          >
+            <Tag size={9} className="shrink-0" aria-hidden="true" />
+            <span className="truncate">{groupNames.join(' · ')}</span>
+          </div>
+        )}
 
         <div className="relative z-10 w-full pt-0.5">
           <PlantSolarCurve

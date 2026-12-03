@@ -9,6 +9,7 @@ import {
   RefreshCw,
   Clock,
   ArrowUpDown,
+  Layers,
 } from 'lucide-react';
 import type { FleetSortKey, FleetViewMode, StatusFilter } from '../types';
 
@@ -26,6 +27,9 @@ interface FleetControlBarProps {
   };
   sortKey: FleetSortKey;
   onSortKeyChange: (val: FleetSortKey) => void;
+  groupOptions?: Array<{ id: string; name: string }>;
+  selectedGroupId?: string;
+  onGroupChange?: (groupId: string) => void;
   viewMode: FleetViewMode;
   onViewModeChange: (mode: FleetViewMode) => void;
   autoRefreshInterval: number;
@@ -43,6 +47,9 @@ export function FleetControlBar({
   statusCounts,
   sortKey,
   onSortKeyChange,
+  groupOptions = [],
+  selectedGroupId = 'ALL',
+  onGroupChange,
   viewMode,
   onViewModeChange,
   autoRefreshInterval,
@@ -176,6 +183,32 @@ export function FleetControlBar({
             </button>
           )}
         </div>
+
+        {groupOptions.length > 0 && onGroupChange && (
+          <div className="flex items-center h-8 bg-background border border-border/80 rounded-lg px-2 text-xs">
+            <Layers
+              size={12}
+              className="text-muted-foreground mr-1.5 shrink-0"
+              aria-hidden="true"
+            />
+            <label htmlFor={`${controlledRegionId}-group-filter`} className="visually-hidden">
+              Filter fleet by plant group
+            </label>
+            <select
+              id={`${controlledRegionId}-group-filter`}
+              value={selectedGroupId}
+              onChange={(e) => onGroupChange(e.target.value)}
+              className="max-w-[180px] bg-transparent text-[11px] font-medium focus:outline-hidden cursor-pointer text-foreground"
+            >
+              <option value="ALL">All Groups</option>
+              {groupOptions.map((group) => (
+                <option key={group.id} value={group.id}>
+                  {group.name}
+                </option>
+              ))}
+            </select>
+          </div>
+        )}
 
         {/* Sort Order Selector */}
         <div className="flex items-center h-8 bg-background border border-border/80 rounded-lg px-2 text-xs">

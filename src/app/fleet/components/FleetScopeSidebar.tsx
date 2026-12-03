@@ -9,6 +9,7 @@ import {
   ChevronDown,
   AlertTriangle,
   WifiOff,
+  Tag,
 } from 'lucide-react';
 import type { FleetAccountNode, FleetScopeSelection } from '../types';
 
@@ -25,6 +26,7 @@ interface FleetScopeSidebarProps {
   totalFleetCapKw: number;
   totalPlantsCount: number;
   totalInvertersCount: number;
+  plantGroupNamesByKey?: Record<string, string[]>;
 }
 
 export function FleetScopeSidebar({
@@ -40,6 +42,7 @@ export function FleetScopeSidebar({
   totalFleetCapKw,
   totalPlantsCount,
   totalInvertersCount,
+  plantGroupNamesByKey,
 }: FleetScopeSidebarProps) {
   const SIDEBAR_MIN_WIDTH = 240;
   const SIDEBAR_MAX_WIDTH = 420;
@@ -270,6 +273,7 @@ export function FleetScopeSidebar({
                             : plant.status === 'STANDBY'
                             ? 'bg-amber-500'
                             : 'bg-emerald-500';
+                        const groupNames = plantGroupNamesByKey?.[plant.plantKey] ?? [];
 
                         return (
                           <li key={plant.plantKey}>
@@ -304,6 +308,15 @@ export function FleetScopeSidebar({
                                   {plant.inverters.length} inv ·{' '}
                                   {plant.capacityKw > 0 ? `${plant.capacityKw.toFixed(0)} kWp` : '--'}
                                 </div>
+                                {groupNames.length > 0 && (
+                                  <div
+                                    className="mt-0.5 flex min-w-0 items-center gap-1 pl-4 text-[9px] font-mono text-primary/80"
+                                    title={groupNames.join(', ')}
+                                  >
+                                    <Tag size={9} className="shrink-0" aria-hidden="true" />
+                                    <span className="truncate">{groupNames.join(' · ')}</span>
+                                  </div>
+                                )}
                               </div>
 
                               <div className="text-right shrink-0">
