@@ -187,6 +187,34 @@ export async function getSolarmanPlants(
   );
 }
 
+/**
+ * Stations in the shape the `/api/deye/stations` route returns. Deye station records are loosely
+ * typed (`Record<string, unknown>`), so the usual aliases are provided for both key conventions.
+ */
+export async function getSolarmanStations(
+  options: AppendSolarmanOptions = {},
+): Promise<Array<Record<string, unknown>>> {
+  const snapshot = await getSolarmanSnapshot(options);
+  return snapshot.accounts.flatMap((account) =>
+    account.plants.map((plant) => ({
+      accountId: account.id,
+      accountName: account.name,
+      provider: 'solarman',
+      stationId: plant.stationId,
+      id: plant.stationId,
+      stationName: plant.stationName,
+      name: plant.stationName,
+      installedCapacityKw: plant.installedCapacityKw,
+      capacityKw: plant.installedCapacityKw,
+      liveSolarPowerKw: plant.liveSolarPowerKw ?? 0,
+      dailyYieldKwh: plant.dailyYieldKwh ?? 0,
+      batterySoc: plant.batterySoc ?? 0,
+      deviceCount: plant.devices.length,
+      isLive: true,
+    })),
+  );
+}
+
 function cacheKey(accounts: SolarmanAccountConfig[]): string {
   return accounts
     .map((account) => account.username)

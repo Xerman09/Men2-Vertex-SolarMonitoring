@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
 import { accountManager } from '@/lib/account-manager';
+import { getSolarmanStations } from '@/lib/solarman-fleet';
 import { enforceTenantAccess } from '@/lib/session';
 import { withGate } from '@/lib/gate';
 import { RATE_LIMIT_CONFIGS } from '@/lib/rate-limit';
@@ -61,6 +62,20 @@ export const GET = withGate(
 
     try {
       if (accountId) {
+        if (accountId.startsWith('solarman:')) {
+          const stations = (await getSolarmanStations()).filter((station) => station.accountId === accountId);
+          if (stations.length === 0) {
+            return NextResponse.json({ error: `Account "${accountId}" not found` }, { status: 404 });
+          }
+          const accountName = String(stations[0].accountName ?? accountId);
+          return NextResponse.json({
+            total: stations.length,
+            stations,
+            isLive: true,
+            accountId,
+            accountName,
+          });
+        }
         const tenantCheck = enforceTenantAccess(session, accountId);
         if (!tenantCheck.allowed) {
           return NextResponse.json(
@@ -105,6 +120,13 @@ export const GET = withGate(
           log.warn(`Failed querying station list for account ${clients[idx].accountId}`, { route: 'stations', accountId: clients[idx].accountId }, res.reason);
         }
       });
+
+      // SolarTouch stations come from the provider snapshot, never from the Deye client list.
+      const solarmanStations = await getSolarmanStations();
+      if (solarmanStations.length > 0) {
+        allStations.push(...solarmanStations);
+        anyLive = true;
+      }
 
       return NextResponse.json({
         total: allStations.length,
