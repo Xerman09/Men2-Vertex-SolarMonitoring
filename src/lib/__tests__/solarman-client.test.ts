@@ -1,5 +1,8 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
+  SOLARMAN_DAY_BUCKETS,
+  SOLARMAN_MONTH_BUCKETS,
+  SOLARMAN_YEAR_BUCKETS,
   SolarmanApiError,
   SolarmanClient,
   buildSolarmanBody,
@@ -287,6 +290,138 @@ describe('SolarmanClient transport', () => {
     await client.login(DEMO_USER, DEMO_PASSWORD);
     expect(calls[0].url).not.toContain(DEMO_PASSWORD);
     expect(new URLSearchParams(calls[0].body).get('password')).toBe(DEMO_PASSWORD);
+  });
+});
+
+describe('SolarmanClient history', () => {
+  const DEMO_INVERTER = 'device-1';
+  const DEMO_PLANT = 'plant-1';
+
+  it('maps a single-inverter day series and pads gaps to 72 buckets', async () => {
+    const token = fakeJwt(2000000000);
+    const { client, calls } = makeClient([
+      jsonResponse({ status: '1', token }),
+      jsonResponse([{ InverterID: DEMO_INVERTER, EToday: 18, Power: ['', 1.37, '', 3.31] }]),
+    ]);
+    await client.login(DEMO_USER, DEMO_PASSWORD);
+    const day = await client.getDayEnergy(DEMO_USER, { inverterId: DEMO_INVERTER });
+
+    expect(day.todayKwh).toBe(18);
+    expect(day.buckets).toHaveLength(SOLARMAN_DAY_BUCKETS);
+    expect(day.buckets.slice(0, 4)).toEqual([null, 1.37, null, 3.31]);
+    expect(day.buckets[SOLARMAN_DAY_BUCKETS - 1]).toBeNull();
+
+    expect(calls[1].url).toContain('/inverterDetailDayLine');
+    const body = new URLSearchParams(calls[1].body);
+    expect(body.get('InverterID')).toBe(DEMO_INVERTER);
+    expect(body.get('GroupID')).toBe('');
+    expect(body.get('inDate')).toBe('2026-12-04'); // injected clock, Manila date
+  });
+
+  it('maps a plant day series from the group endpoint', async () => {
+    const token = fakeJwt(2000000000);
+    const { client, calls } = makeClient([
+      jsonResponse({ status: '1', token }),
+      jsonResponse({ Etoday: 18, Power: [2, 4] }),
+    ]);
+    await client.login(DEMO_USER, DEMO_PASSWORD);
+    const day = await client.getDayEnergy(DEMO_USER, { groupId: DEMO_PLANT });
+
+    expect(day.todayKwh).toBe(18);
+    expect(day.buckets[0]).toBe(2);
+    expect(calls[1].url).toContain('/GroupDetailDayLine');
+    expect(new URLSearchParams(calls[1].body).get('GroupID')).toBe(DEMO_PLANT);
+  });
+
+  it('honours an explicit date instead of the clock', async () => {
+    const token = fakeJwt(2000000000);
+    const { client, calls } = makeClient([
+      jsonResponse({ status: '1', token }),
+      jsonResponse([{ EToday: 5, Power: [] }]),
+    ]);
+    await client.login(DEMO_USER, DEMO_PASSWORD);
+    await client.getDayEnergy(DEMO_USER, { inverterId: DEMO_INVERTER }, '2026-11-30');
+    expect(new URLSearchParams(calls[1].body).get('inDate')).toBe('2026-11-30');
+  });
+
+  it('maps month and year period energy with price and unit', async () => {
+    const token = fakeJwt(2000000000);
+    const { client, calls } = makeClient([
+      jsonResponse({ status: '1', token }),
+      jsonResponse([{ InverterID: DEMO_INVERTER, Power: [21, 20], Price: '12', unit: 'USD' }]),
+      jsonResponse([{ InverterID: DEMO_INVERTER, Power: [5, 0, 0, 0, 0, 0, 0, 0, 0, 0, 31, 80], Price: '12', unit: 'USD' }]),
+    ]);
+    await client.login(DEMO_USER, DEMO_PASSWORD);
+
+    const month = await client.getMonthEnergy(DEMO_USER, { inverterId: DEMO_INVERTER });
+    expect(month.values).toHaveLength(SOLARMAN_MONTH_BUCKETS);
+    expect(month.values.slice(0, 3)).toEqual([21, 20, 0]);
+    expect(month.price).toBe(12);
+    expect(month.unit).toBe('USD');
+    expect(calls[1].url).toContain('/inverterDetailMonthLine');
+
+    const year = await client.getYearEnergy(DEMO_USER, { inverterId: DEMO_INVERTER });
+    expect(year.values).toHaveLength(SOLARMAN_YEAR_BUCKETS);
+    expect(year.values[10]).toBe(31);
+    expect(calls[2].url).toContain('/inverterDetailYearLine');
+  });
+
+  it('normalises the flat single-inverter split', async () => {
+    const token = fakeJwt(2000000000);
+    const { client, calls } = makeClient([
+      jsonResponse({ status: '1', token }),
+      jsonResponse({
+        Production: '0.00',
+        ToGrid: '0.00',
+        SelfConsumption: 18,
+        Consumption: '15.00',
+        FromGrid: '1.00',
+        SelfProduction: 14,
+      }),
+    ]);
+    await client.login(DEMO_USER, DEMO_PASSWORD);
+    const split = await client.getEnergySplit(DEMO_USER, { goodsId: DEMO_SN });
+
+    expect(split).toMatchObject({
+      production: 0,
+      toGrid: 0,
+      selfConsumption: 18,
+      consumption: 15,
+      fromGrid: 1,
+      selfProduction: 14,
+    });
+    expect(split.batteryCharge).toBeNull();
+    expect(calls[1].url).toContain('/daytwopiechartNew');
+    expect(new URLSearchParams(calls[1].body).get('GoodsID')).toBe(DEMO_SN);
+  });
+
+  it('normalises the grouped split from pvdata/loaddata', async () => {
+    const token = fakeJwt(2000000000);
+    const { client, calls } = makeClient([
+      jsonResponse({ status: '1', token }),
+      jsonResponse({
+        pvdata: { Consumption: 9, Production: 18, batChrg: 8.82, Feeder: 0.18 },
+        loaddata: { Consumption: 16, EdayToload: 9, batDischrg: 5.08, Purchased: 1.92 },
+      }),
+    ]);
+    await client.login(DEMO_USER, DEMO_PASSWORD);
+    const split = await client.getEnergySplit(DEMO_USER, { groupId: DEMO_PLANT });
+
+    expect(split.production).toBe(18);
+    expect(split.consumption).toBe(16); // load side, not pv side
+    expect(split.batteryCharge).toBeCloseTo(8.82);
+    expect(split.batteryDischarge).toBeCloseTo(5.08);
+    expect(split.purchased).toBeCloseTo(1.92);
+    expect(split.edayToLoad).toBe(9);
+    expect(calls[1].url).toContain('/groupDayTwoPieChart');
+  });
+
+  it('rejects history queries without a scope', async () => {
+    const token = fakeJwt(2000000000);
+    const { client } = makeClient([jsonResponse({ status: '1', token })]);
+    await client.login(DEMO_USER, DEMO_PASSWORD);
+    await expect(client.getDayEnergy(DEMO_USER, {})).rejects.toMatchObject({ status: 400 });
+    await expect(client.getEnergySplit(DEMO_USER, {})).rejects.toMatchObject({ status: 400 });
   });
 });
 

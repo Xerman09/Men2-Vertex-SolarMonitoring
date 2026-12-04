@@ -27,6 +27,7 @@ const usernames = (process.env.SOLARMAN_USERNAMES || process.env.SOLARMAN_USERNA
   .filter(Boolean);
 
 const asJson = process.argv.includes('--json');
+const withHistory = process.argv.includes('--history');
 
 if (!password || usernames.length === 0) {
   console.error('Missing configuration. Set SOLARMAN_PASSWORD and SOLARMAN_USERNAMES (or SOLARMAN_USERNAME).');
@@ -47,7 +48,24 @@ for (const username of usernames) {
     }
     for (const plant of plants) {
       const devices = await client.listDevices(username, plant.id);
-      rows.push({ username, plant, devices });
+      const row = { username, plant, devices };
+      if (withHistory) {
+        const plantDay = await client.getDayEnergy(username, { groupId: plant.id });
+        row.plantDayKwh = plantDay.todayKwh;
+        const device = devices[0];
+        if (device) {
+          const deviceDay = await client.getDayEnergy(username, { inverterId: device.id });
+          const split = await client.getEnergySplit(username, { goodsId: device.sn });
+          row.history = {
+            dayKwh: deviceDay.todayKwh,
+            sampledBuckets: deviceDay.buckets.filter((value) => value !== null).length,
+            production: split.production,
+            consumption: split.consumption,
+            fromGrid: split.fromGrid,
+          };
+        }
+      }
+      rows.push(row);
     }
   } catch (error) {
     failures += 1;
@@ -95,6 +113,20 @@ if (asJson) {
   console.log(widths.map((width) => '-'.repeat(width)).join('  '));
   for (const line of body) console.log(format(line));
   console.log(`\n${rows.filter((row) => !row.error).length}/${rows.length} accounts ok, ${failures} failed`);
+
+  if (withHistory) {
+    console.log('\nhistory (today, via solarman-client):');
+    for (const row of rows) {
+      if (row.error || !row.history) continue;
+      const h = row.history;
+      console.log(
+        `  ${row.username.padEnd(17)} plant ${String(row.plantDayKwh ?? '-').padStart(4)} kWh` +
+          ` | device ${String(h.dayKwh ?? '-').padStart(4)} kWh` +
+          ` | buckets ${String(h.sampledBuckets).padStart(2)}/${72}` +
+          ` | prod ${h.production} / cons ${h.consumption} / grid ${h.fromGrid}`,
+      );
+    }
+  }
 }
 
 process.exit(failures > 0 ? 2 : 0);

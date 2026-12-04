@@ -143,6 +143,54 @@ export interface SolarmanFlow {
   display: string;
 }
 
+/** Day charts return 72 samples: 20-minute buckets across 24 h. */
+export const SOLARMAN_DAY_BUCKETS = 72;
+/** Month charts return one value per calendar day. */
+export const SOLARMAN_MONTH_BUCKETS = 31;
+/** Year charts return one value per month. */
+export const SOLARMAN_YEAR_BUCKETS = 12;
+
+/** Which entity a history query is about: one inverter, or a whole plant/group. */
+export interface SolarmanScope {
+  /** Internal device id, used by the *Detail*Line endpoints. */
+  inverterId?: string;
+  /** Plant/group id, used by the Group*Line endpoints. */
+  groupId?: string;
+  /** Device serial (GoodID); the split/pie endpoint keys on this instead of the id. */
+  goodsId?: string;
+}
+
+export interface SolarmanDayEnergy {
+  todayKwh: number | null;
+  /** 72 buckets, kWh per 20 minutes; null where the platform reports no sample. */
+  buckets: Array<number | null>;
+}
+
+export interface SolarmanPeriodEnergy {
+  /** 31 entries for a month, 12 for a year; 0 is a real zero, not "missing". */
+  values: number[];
+  price: number | null;
+  unit: string;
+}
+
+/**
+ * Self-consumption split. The flat shape comes from the single-inverter endpoint; the group
+ * endpoint returns pvdata/loaddata instead, so both are normalised into this one record.
+ */
+export interface SolarmanEnergySplit {
+  production: number | null;
+  toGrid: number | null;
+  selfConsumption: number | null;
+  consumption: number | null;
+  fromGrid: number | null;
+  selfProduction: number | null;
+  batteryCharge: number | null;
+  batteryDischarge: number | null;
+  feeder: number | null;
+  purchased: number | null;
+  edayToLoad: number | null;
+}
+
 function toNumberOrNull(value: unknown): number | null {
   if (value === null || value === undefined || value === '') return null;
   const parsed = Number(value);
@@ -194,6 +242,46 @@ export function decodeStatusBits(mode: unknown): number[] {
     .split('')
     .reverse()
     .map(Number);
+}
+
+function firstRow(payload: unknown): Record<string, unknown> | undefined {
+  const row = Array.isArray(payload) ? payload[0] : payload;
+  return row && typeof row === 'object' ? (row as Record<string, unknown>) : undefined;
+}
+
+/** Fixed-length series; the platform pads gaps with "" and trims trailing buckets. */
+function toSeries(raw: unknown, expectedLength: number): Array<number | null> {
+  const source = Array.isArray(raw) ? raw : [];
+  return Array.from({ length: expectedLength }, (_, index) => toNumberOrNull(source[index]));
+}
+
+function periodEnergy(row: Record<string, unknown> | undefined, expectedLength: number): SolarmanPeriodEnergy {
+  const source = Array.isArray(row?.Power) ? (row?.Power as unknown[]) : [];
+  return {
+    values: Array.from({ length: expectedLength }, (_, index) => toNumberOrNull(source[index]) ?? 0),
+    price: toNumberOrNull(row?.Price),
+    unit: typeof row?.unit === 'string' ? row.unit : '',
+  };
+}
+
+/** Single-inverter pies are flat; group pies nest pvdata/loaddata. Normalise both. */
+function normaliseSplit(row: Record<string, unknown> | undefined): SolarmanEnergySplit {
+  const pv = (row?.pvdata ?? {}) as Record<string, unknown>;
+  const load = (row?.loaddata ?? {}) as Record<string, unknown>;
+  const flat = row ?? {};
+  return {
+    production: toNumberOrNull(flat.Production ?? pv.Production),
+    toGrid: toNumberOrNull(flat.ToGrid),
+    selfConsumption: toNumberOrNull(flat.SelfConsumption),
+    consumption: toNumberOrNull(flat.Consumption ?? load.Consumption),
+    fromGrid: toNumberOrNull(flat.FromGrid),
+    selfProduction: toNumberOrNull(flat.SelfProduction),
+    batteryCharge: toNumberOrNull(pv.batChrg),
+    batteryDischarge: toNumberOrNull(load.batDischrg),
+    feeder: toNumberOrNull(pv.Feeder),
+    purchased: toNumberOrNull(load.Purchased),
+    edayToLoad: toNumberOrNull(load.EdayToload),
+  };
 }
 
 interface RequestOptions {
@@ -379,6 +467,101 @@ export class SolarmanClient {
     );
     if (!payload || !Array.isArray(payload.data)) return [];
     return payload.data;
+  }
+
+  /**
+   * Day energy: 72 buckets (kWh per 20 minutes) plus the day total.
+   * `date` is `YYYY-MM-DD`; omit for today in Manila time.
+   */
+  async getDayEnergy(username: string, scope: SolarmanScope, date?: string): Promise<SolarmanDayEnergy> {
+    this.assertScope(scope);
+    const token = this.tokenFor(username);
+    const endpoint = scope.inverterId ? 'inverterDetailDayLine' : 'GroupDetailDayLine';
+    const payload = await this.request<unknown>(endpoint, this.historyParams(username, scope, date), { token });
+    const row = firstRow(payload);
+    return {
+      todayKwh: toNumberOrNull(row?.EToday ?? row?.Etoday),
+      buckets: toSeries(row?.Power, SOLARMAN_DAY_BUCKETS),
+    };
+  }
+
+  /** Per-day energy for the month containing `date`, with the platform's price and currency unit. */
+  async getMonthEnergy(
+    username: string,
+    scope: SolarmanScope,
+    date?: string,
+    language = 'en',
+  ): Promise<SolarmanPeriodEnergy> {
+    this.assertScope(scope);
+    const token = this.tokenFor(username);
+    const endpoint = scope.inverterId ? 'inverterDetailMonthLine' : 'GroupDetailMonthLine';
+    const payload = await this.request<unknown>(endpoint, {
+      ...this.historyParams(username, scope, date),
+      language,
+    }, { token });
+    return periodEnergy(firstRow(payload), SOLARMAN_MONTH_BUCKETS);
+  }
+
+  /** Per-month energy for the year containing `date`. */
+  async getYearEnergy(
+    username: string,
+    scope: SolarmanScope,
+    date?: string,
+    language = 'en',
+  ): Promise<SolarmanPeriodEnergy> {
+    this.assertScope(scope);
+    const token = this.tokenFor(username);
+    const endpoint = scope.inverterId ? 'inverterDetailYearLine' : 'GroupDetailYearLine';
+    const payload = await this.request<unknown>(endpoint, {
+      ...this.historyParams(username, scope, date),
+      language,
+    }, { token });
+    return periodEnergy(firstRow(payload), SOLARMAN_YEAR_BUCKETS);
+  }
+
+  /**
+   * Self-consumption split for the day. A plant/group uses `groupId`; a single inverter uses its
+   * serial in `goodsId` (the pie endpoint does not accept the internal device id).
+   */
+  async getEnergySplit(username: string, scope: SolarmanScope, date?: string): Promise<SolarmanEnergySplit> {
+    const token = this.tokenFor(username);
+    const { inDate, inTime } = solarmanDateParts(this.now());
+    const day = date ?? inDate;
+
+    if (scope.groupId) {
+      const payload = await this.request<Record<string, unknown>>(
+        'groupDayTwoPieChart',
+        { cloud_accout: username, groupAutoId: scope.groupId, inDate: day, inTime },
+        { token },
+      );
+      return normaliseSplit(payload);
+    }
+    if (scope.goodsId) {
+      const payload = await this.request<Record<string, unknown>>(
+        'daytwopiechartNew',
+        { cloud_accout: username, GoodsID: scope.goodsId, inDate: day, inTime },
+        { token },
+      );
+      return normaliseSplit(payload);
+    }
+    throw new SolarmanApiError('Split needs groupId or goodsId', 400, 'daytwopiechartNew', null);
+  }
+
+  private assertScope(scope: SolarmanScope): void {
+    if (!scope.inverterId && !scope.groupId) {
+      throw new SolarmanApiError('History scope needs inverterId or groupId', 400, 'history', null);
+    }
+  }
+
+  private historyParams(username: string, scope: SolarmanScope, date?: string): SolarmanParams {
+    const { inDate, inTime } = solarmanDateParts(this.now());
+    return {
+      cloud_accout: username,
+      inDate: date ?? inDate,
+      inTime,
+      InverterID: scope.inverterId ?? '',
+      GroupID: scope.groupId ?? '',
+    };
   }
 
   private tokenFor(username: string): string {
