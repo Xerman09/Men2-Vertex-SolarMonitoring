@@ -10,6 +10,7 @@
     "typecheck": "tsc --noEmit",
     "lint": "eslint src",
     "test": "vitest run",
+    "probe:solarman": "node --env-file-if-exists=.env.local --no-warnings=MODULE_TYPELESS_PACKAGE_JSON scripts/probe-solarman.mjs",
     "format:check": "prettier --check .",
     "format": "prettier --write ."
   },
