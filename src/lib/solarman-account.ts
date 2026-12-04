@@ -254,6 +254,7 @@ export function toFleetNodes(
       nodes.push({
         accountId: account.id,
         accountName: account.name,
+        provider: 'solarman',
         stationName: snapshot.plant.name,
         stationId: snapshot.plant.id,
         deviceSn: device.sn,

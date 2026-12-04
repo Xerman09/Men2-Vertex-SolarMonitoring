@@ -215,6 +215,9 @@ export function FleetScopeSidebar({
                           <span className="text-xs font-semibold text-foreground truncate">
                             {acc.account.name}
                           </span>
+                          {acc.account.provider === 'solarman' && (
+                            <span className="shrink-0 text-[9px] text-muted-foreground">SolarTouch</span>
+                          )}
                           {acc.faultCount > 0 && (
                             <AlertTriangle
                               size={11}

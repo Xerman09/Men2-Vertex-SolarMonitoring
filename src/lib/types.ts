@@ -191,6 +191,8 @@ export interface AccountSummary {
 export interface FleetMatrixNode {
   accountId: string;
   accountName: string;
+  /** Which platform this device came from; omitted means the DeyeCloud OpenAPI. */
+  provider?: 'deyecloud' | 'solarman';
   stationName: string;
   stationId: string;
   deviceSn: string;
