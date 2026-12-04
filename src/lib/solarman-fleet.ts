@@ -169,6 +169,24 @@ export function clearSolarmanSnapshotCache(): void {
   SNAPSHOT_CACHE.clear();
 }
 
+/**
+ * Plants in the shape the `/api/deye/plants` route returns, flattened across SolarTouch accounts.
+ * Tagged with provider so the UI can tell them from Deye plants.
+ */
+export async function getSolarmanPlants(
+  options: AppendSolarmanOptions = {},
+): Promise<Array<PlantInfo & { accountId: string; accountName: string; provider: 'solarman' }>> {
+  const snapshot = await getSolarmanSnapshot(options);
+  return snapshot.accounts.flatMap((account) =>
+    account.plants.map((plant) => ({
+      ...plant,
+      accountId: account.id,
+      accountName: account.name,
+      provider: 'solarman' as const,
+    })),
+  );
+}
+
 function cacheKey(accounts: SolarmanAccountConfig[]): string {
   return accounts
     .map((account) => account.username)

@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
 import { z } from 'zod';
 import { accountManager } from '@/lib/account-manager';
+import { getSolarmanPlants } from '@/lib/solarman-fleet';
 import { DeyeAccountConfig, PlantInfo, DeviceInfo } from '@/lib/types';
 import { enforceTenantAccess, ACCOUNT_ID_REGEX } from '@/lib/session';
 import { withGate, requireAdminSession, parseJsonBody } from '@/lib/gate';
@@ -102,6 +103,17 @@ export const GET = withGate(
       const rawAccounts: DeyeAccountConfig[] = accountManager.getAllRawAccounts();
 
       if (accountId) {
+        if (accountId.startsWith('solarman:')) {
+          const solarmanPlants = (await getSolarmanPlants()).filter((plant) => plant.accountId === accountId);
+          if (solarmanPlants.length === 0) {
+            return NextResponse.json({ error: `Account "${accountId}" not found` }, { status: 404 });
+          }
+          return NextResponse.json({
+            accountId,
+            plants: solarmanPlants,
+            total: solarmanPlants.length,
+          });
+        }
         const tenantCheck = enforceTenantAccess(session, accountId);
         if (!tenantCheck.allowed) {
           return NextResponse.json(
@@ -124,13 +136,17 @@ export const GET = withGate(
         });
       }
 
-      const allPlants = rawAccounts.flatMap((a: DeyeAccountConfig) =>
-        (a.plants || []).map((p: PlantInfo) => ({
-          ...p,
-          accountId: a.id,
-          accountName: a.name,
-        }))
-      );
+      const allPlants = [
+        ...rawAccounts.flatMap((a: DeyeAccountConfig) =>
+          (a.plants || []).map((p: PlantInfo) => ({
+            ...p,
+            accountId: a.id,
+            accountName: a.name,
+          }))
+        ),
+        // SolarTouch plants come from the provider snapshot, never from the Deye account store.
+        ...(await getSolarmanPlants()),
+      ];
 
       return NextResponse.json({
         total: allPlants.length,
