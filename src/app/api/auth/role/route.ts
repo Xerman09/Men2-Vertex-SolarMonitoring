@@ -1,4 +1,5 @@
 import { NextResponse } from 'next/server';
+import { createHash, timingSafeEqual } from 'node:crypto';
 import { accountManager, COLLECTIONS } from '@/lib/account-manager';
 import { SolarUser, SolarUserStationPermission } from '@/lib/types';
 import { verifyPassword } from '@/lib/auth-crypto';
@@ -46,6 +47,32 @@ export const POST = withGate(
   const inputPassword = String(password).trim();
 
   try {
+    // 0a. Shared LAN bootstrap operator: iot/iot (or IOT_USERNAME/IOT_PASSWORD).
+    const bootstrapUser = (process.env.IOT_USERNAME || 'iot').trim().toLowerCase();
+    const bootstrapPassword = process.env.IOT_PASSWORD || 'iot';
+    const bootstrapMatches =
+      inputIdentifier === bootstrapUser &&
+      timingSafeEqual(
+        createHash('sha256').update(inputPassword).digest(),
+        createHash('sha256').update(bootstrapPassword).digest()
+      );
+    if (bootstrapMatches) {
+      const user = {
+        id: 'bootstrap-iot',
+        email: 'iot@solar.local',
+        name: 'Bootstrap Operator',
+        role: 'admin' as const,
+      };
+      const sessionToken = await createSessionToken({
+        userId: user.id,
+        email: user.email,
+        name: user.name,
+        role: 'admin',
+      });
+      const response = NextResponse.json({ success: true, role: 'admin', user });
+      applySessionCookies(response, sessionToken, req);
+      return response;
+    }
     // 0. Check Master Admin PIN override if configured
     if (
       (inputIdentifier === 'admin' || inputIdentifier === 'root') &&
