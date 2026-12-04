@@ -208,6 +208,7 @@ export function toAccountSummary(
   return {
     id: account.id,
     name: account.name,
+    provider: 'solarman',
     enabled: account.enabled,
     admin: account.admin,
     isDemo: account.isDemo,

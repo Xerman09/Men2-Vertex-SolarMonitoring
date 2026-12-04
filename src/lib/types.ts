@@ -162,6 +162,8 @@ export interface AccountSummary {
   userId?: number | string;
   name: string;
   email?: string;
+  /** Which platform this account came from; omitted means the DeyeCloud OpenAPI. */
+  provider?: 'deyecloud' | 'solarman';
   enabled?: boolean;
   admin?: boolean;
   isDemo?: boolean;

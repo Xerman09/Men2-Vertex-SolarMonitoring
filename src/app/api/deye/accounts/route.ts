@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
 import { z } from 'zod';
 import { accountManager } from '@/lib/account-manager';
+import { getSolarmanSnapshot } from '@/lib/solarman-fleet';
 import { ACCOUNT_ID_REGEX } from '@/lib/session';
 import { isValidDeyeBaseUrl } from '@/lib/url-validator';
 import { withGate, requireAdminSession, parseJsonBody } from '@/lib/gate';
@@ -47,7 +48,11 @@ export const GET = withGate(
     try {
       const { searchParams } = new URL(req.url);
       const forceSync = searchParams.get('sync') === 'true' || searchParams.get('force') === 'true';
-      const accounts = await accountManager.getAccountsSummary(forceSync, session?.role);
+      const deyeAccounts = await accountManager.getAccountsSummary(forceSync, session?.role);
+      // SolarTouch accounts live on a different platform and are not in the Deye store, so they are
+      // appended here (tagged provider: 'solarman'). Disabled -> empty list, Deye accounts unchanged.
+      const solarmanSnapshot = await getSolarmanSnapshot();
+      const accounts = [...deyeAccounts, ...solarmanSnapshot.accounts];
       const directus = accountManager.getDirectusHealth();
 
       // Consumer role is strictly scoped to their assigned account metadata

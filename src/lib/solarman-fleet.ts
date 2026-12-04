@@ -149,15 +149,60 @@ export async function appendSolarmanFleet(
   const env = options.env ?? (process.env as SolarmanEnvLike);
   if (!isSolarmanEnabled(env)) return summary;
 
-  const { reader, password } = resolveReader(options, env);
-  if (!reader || !password) return summary;
+  const snapshot = await getSolarmanSnapshot(options);
+  if (snapshot.accounts.length === 0) return summary;
 
-  const now = options.now ?? new Date();
+  return mergeTotals(summary, snapshot.accounts, snapshot.nodes, options.now ?? new Date());
+}
+
+export interface SolarmanSnapshot {
+  accounts: AccountSummary[];
+  nodes: FleetMatrixNode[];
+  fetchedAt: number;
+}
+
+/** Every surface (fleet, accounts, plants, stations) reads this, so the vendor is polled once. */
+const SNAPSHOT_TTL_MS = 45_000;
+const SNAPSHOT_CACHE = new Map<string, SolarmanSnapshot>();
+
+export function clearSolarmanSnapshotCache(): void {
+  SNAPSHOT_CACHE.clear();
+}
+
+function cacheKey(accounts: SolarmanAccountConfig[]): string {
+  return accounts
+    .map((account) => account.username)
+    .sort()
+    .join(',');
+}
+
+/**
+ * Cached SolarTouch snapshot. Returns empty when the provider is disabled or has no accounts.
+ * A cache hit costs no network calls, which is what keeps 13 accounts off every fleet render.
+ */
+export async function getSolarmanSnapshot(
+  options: AppendSolarmanOptions = {},
+): Promise<SolarmanSnapshot> {
+  const empty: SolarmanSnapshot = { accounts: [], nodes: [], fetchedAt: 0 };
+  const env = options.env ?? (process.env as SolarmanEnvLike);
+  if (!isSolarmanEnabled(env)) return empty;
+
+  const { reader, password } = resolveReader(options, env);
+  if (!reader || !password) return empty;
+
   const accounts = solarmanAccountsFromEnv(env).filter((account) =>
     matchesAccountFilter(account, options.accountIds),
   );
-  if (accounts.length === 0) return summary;
+  if (accounts.length === 0) return empty;
 
+  const useCache = !options.reader; // an injected reader means tests: never cache
+  const key = cacheKey(accounts);
+  if (useCache) {
+    const hit = SNAPSHOT_CACHE.get(key);
+    if (hit && Date.now() - hit.fetchedAt < SNAPSHOT_TTL_MS) return hit;
+  }
+
+  const now = options.now ?? new Date();
   const summaries: AccountSummary[] = [];
   const nodes: FleetMatrixNode[] = [];
 
@@ -174,6 +219,7 @@ export async function appendSolarmanFleet(
           id: account.id,
           name: account.name,
           enabled: account.enabled,
+          provider: 'solarman',
           isLive: false,
           stationCount: 0,
           deviceCount: 0,
@@ -198,7 +244,9 @@ export async function appendSolarmanFleet(
     nodes.push(...entry.nodes);
   }
 
-  return mergeTotals(summary, summaries, nodes, now);
+  const snapshot: SolarmanSnapshot = { accounts: summaries, nodes, fetchedAt: now.getTime() };
+  if (useCache) SNAPSHOT_CACHE.set(key, snapshot);
+  return snapshot;
 }
 
 function resolveReader(

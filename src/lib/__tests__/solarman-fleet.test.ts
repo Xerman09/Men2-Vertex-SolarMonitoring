@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   appendSolarmanFleet,
+  getSolarmanSnapshot,
   isSolarmanEnabled,
   type SolarmanReader,
 } from '../solarman-fleet';
@@ -227,5 +228,48 @@ describe('appendSolarmanFleet — enabled path', () => {
     expect(merged.nodes).toHaveLength(2);
     expect(merged.nodes[1].batterySoc).toBe(0);
     expect(merged.nodes[1].liveSolarPowerKw).toBeCloseTo(1.525); // falls back to the device value
+  });
+
+  it('tags appended accounts as solarman so views can differentiate them', async () => {
+    const merged = await appendSolarmanFleet(baseSummary(), {
+      env: { ...ENABLED_ENV, SOLARMAN_USERNAMES: 'acct-one' },
+      reader: reader(),
+    });
+    expect(merged.accounts[1].provider).toBe('solarman');
+    expect(merged.accounts[0].provider).toBeUndefined(); // Deye row left exactly as it was
+  });
+});
+
+describe('getSolarmanSnapshot', () => {
+  it('is empty while the provider is disabled', async () => {
+    const snapshot = await getSolarmanSnapshot({ env: {}, reader: reader() });
+    expect(snapshot).toEqual({ accounts: [], nodes: [], fetchedAt: 0 });
+  });
+
+  it('exposes plants and nodes for the accounts surface', async () => {
+    const snapshot = await getSolarmanSnapshot({
+      env: { ...ENABLED_ENV, SOLARMAN_USERNAMES: 'acct-one' },
+      reader: reader(),
+    });
+    expect(snapshot.accounts).toHaveLength(1);
+    expect(snapshot.accounts[0].plants).toHaveLength(1);
+    expect(snapshot.accounts[0].plants[0].stationId).toBe('plant-1');
+    expect(snapshot.accounts[0].plants[0].devices[0].deviceSn).toBe('SN-DEMO-0001');
+    expect(snapshot.nodes[0].stationName).toBe('Plant One');
+    expect(snapshot.fetchedAt).toBeGreaterThan(0);
+  });
+
+  it('does not cache when a reader is injected (tests always see fresh data)', async () => {
+    let logins = 0;
+    const counting = reader({
+      login: async () => {
+        logins += 1;
+        return 'demo-token';
+      },
+    });
+    const env = { ...ENABLED_ENV, SOLARMAN_USERNAMES: 'acct-one' };
+    await getSolarmanSnapshot({ env, reader: counting });
+    await getSolarmanSnapshot({ env, reader: counting });
+    expect(logins).toBe(2);
   });
 });
