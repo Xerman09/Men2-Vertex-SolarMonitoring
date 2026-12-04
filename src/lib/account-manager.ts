@@ -26,6 +26,7 @@ import { FileAccountCache } from './file-account-cache';
 import { directusTransport, DirectusTransport, DIRECTUS_COLLECTIONS as COLLECTIONS } from './directus-transport';
 import { clientRegistry, ClientRegistry } from './client-registry';
 import { fleetAggregator, FleetAggregator } from './fleet-aggregator';
+import { appendSolarmanFleet } from './solarman-fleet';
 
 export { COLLECTIONS };
 
@@ -1205,7 +1206,10 @@ class DeyeAccountManager {
         effectiveRaw = nonDemo;
       }
     }
-    const result = await this.fleetAggregator.aggregateFleet(clients, effectiveRaw, accountIds);
+    const deyeFleet = await this.fleetAggregator.aggregateFleet(clients, effectiveRaw, accountIds);
+    // SolarTouch accounts are appended only when SOLARMAN_ENABLED is set; with the flag off this
+    // returns the identical object, so the DeyeCloud fleet is untouched.
+    const result = await appendSolarmanFleet(deyeFleet, { accountIds });
     if (result.totalAccounts > 0) {
       this.cachedFleetSummary.set(cacheKey, { data: result, timestamp: Date.now() });
     }
